@@ -1,6 +1,6 @@
-tox==4.67.17
+tox==4.67.21
 tox-ansible==26.11.1
-molecule==26.11.1
+molecule==26.12.0
 molecule-plugins[docker]==26.11.0
 pytest==9.2.0
 pytest-ansible==26.11.0
