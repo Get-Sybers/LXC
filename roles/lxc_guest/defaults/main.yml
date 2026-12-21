@@ -26,6 +26,12 @@ lxc_guest_template_checksum: "{{ lxc_template_checksum }}"
 lxc_guest_template_cache_dir: "{{ lxc_template_cache_dir }}"
 lxc_guest_storage: "{{ lxc_storage }}"
 lxc_guest_rootfs_gb: 4
+# Extra volumes, as Proxmox mount points: mpN key -> the full mount spec, e.g.
+# {"mp0": "local-zfs:512,mp=/srv/data,backup=1"} (storage:size-in-GB for a new
+# volume, mp= the path inside the guest). Created with the container and kept
+# across reconciles; an empty map adds none. A guest whose data outgrows its
+# rootfs (a repository mirror) puts that data here, on storage that can grow.
+lxc_guest_mounts: {}
 lxc_guest_cores: 1
 lxc_guest_memory_mb: 512
 lxc_guest_swap_mb: 0

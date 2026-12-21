@@ -1,0 +1,56 @@
+---
+- name: "verify | GitLab answers its API with the bot's token"
+  ansible.builtin.uri:
+    url: "{{ __lxc_gitlab_mirror_url }}/api/v4/groups/{{ lxc_gitlab_mirror_group_path | urlencode }}"
+    headers:
+      PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_bot_secret }}"
+    ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
+    status_code: [200]
+  register: __lxc_gitlab_mirror_verify_gitlab
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+- name: "verify | Assert the bot can reach the mirror group"
+  ansible.builtin.assert:
+    that: (__lxc_gitlab_mirror_verify_gitlab.status | default(-1)) == 200
+    fail_msg: >-
+      The bot's token could not read the {{ lxc_gitlab_mirror_group_path }} group at
+      {{ __lxc_gitlab_mirror_url }} (HTTP {{ __lxc_gitlab_mirror_verify_gitlab.status | default('none') }}).
+      Inspect `gitlab-ctl status` and `gitlab-ctl tail` inside the container.
+    quiet: true
+- name: "verify | The GitHub token is accepted (gh api user)"
+  ansible.builtin.command:
+    argv: [gh, api, user, --jq, .login]
+  environment:
+    GH_TOKEN: "{{ lxc_gitlab_mirror_github_token | trim }}"
+    GH_PROMPT_DISABLED: "1"
+    GH_NO_UPDATE_NOTIFIER: "1"
+  register: __lxc_gitlab_mirror_verify_github
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+- name: "verify | Assert GitHub accepted the token"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_verify_github.rc == 0
+    fail_msg: >-
+      GitHub refused lxc_gitlab_mirror_github_token (gh api user exited
+      {{ __lxc_gitlab_mirror_verify_github.rc }}). Issue a new read-only token
+      (doc/howto/deploy-gitlab-mirror.md) and put it in the vaulted secrets file.
+    quiet: true
+- name: "verify | Read the timer's next run"
+  ansible.builtin.command:
+    argv: [systemctl, show, gitlab-mirror-sync.timer, --property=NextElapseUSecRealtime, --property=ActiveState]
+  register: __lxc_gitlab_mirror_verify_timer
+  changed_when: false
+  check_mode: false
+- name: "verify | Assert the weekly timer is armed"
+  ansible.builtin.assert:
+    that: "'ActiveState=active' in __lxc_gitlab_mirror_verify_timer.stdout"
+    fail_msg: "gitlab-mirror-sync.timer is not active: {{ __lxc_gitlab_mirror_verify_timer.stdout }}"
+    success_msg: >-
+      GitLab is up at {{ __lxc_gitlab_mirror_url }}, the bot can write {{ lxc_gitlab_mirror_group_path }}/,
+      GitHub accepts the token, and the weekly sync is armed
+      ({{ __lxc_gitlab_mirror_verify_timer.stdout_lines | select('match', '^Next') | first | default('') }}).
+    quiet: true

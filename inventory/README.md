@@ -19,7 +19,8 @@ inventory/
 │       ├── distrobuilder.yml      #   distrobuilder build-box LXC placement and image definitions
 │       ├── semaphore.yml          #   Semaphore UI LXC placement (secrets stay in secrets/)
 │       ├── velociraptor.yml       #   Velociraptor DFIR server LXC placement (secrets stay in secrets/)
-│       └── lxc_ghost9.yml         #   GHOSTS (ghost9) server LXC placement (secrets stay in secrets/)
+│       ├── lxc_ghost9.yml         #   GHOSTS (ghost9) server LXC placement (secrets stay in secrets/)
+│       └── gitlab_mirror.yml      #   GitLab mirror LXC placement, its repository volume and the sync settings (secrets stay in secrets/)
 ├── hosts.yml                      # untracked — your copy
 ├── group_vars/all/*.yml           # untracked — your copies; default.yml is rewritten by preflight.yml
 ├── discovered/                    # untracked — the proposal preflight.yml writes with -e lxc_preflight_write=additional; never loaded

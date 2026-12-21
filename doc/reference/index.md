@@ -14,5 +14,7 @@ Technical information: the rules, the formats, the contracts.
 | [`lxc_velociraptor`](../../roles/lxc_velociraptor/README.md) | The Velociraptor DFIR server build (`bake`) and runtime (`server`) contract. |
 | [`lxc_ghost9`](../../roles/lxc_ghost9/README.md) | The GHOSTS (ghost9) server build (`bake`) and runtime (`server`) contract. |
 | [`lxc_ghost9_range`](../../roles/lxc_ghost9_range/README.md) | The GHOSTS server of one Ludus range: `lxc_ghost9` placed on the range's VNet, with the range checks and the placement postcheck. |
+| [`lxc_gitlab_mirror`](../../roles/lxc_gitlab_mirror/README.md) | The GitLab mirror build (`bake`), runtime (`server`) and interaction (`sync`) contract. |
+| [gitlab-mirror-sync](gitlab-mirror-sync.md) | The mirror's sync service: the pool and its tiers, references, the GitLab path rule, what is kept, statuses, the report. |
 | [`lxc_distrobuilder`](../../roles/lxc_distrobuilder/README.md) | The distrobuilder build-box build (`bake`), runtime (`server`) and interaction (`build`) contract. |
 | [Inventory](../../inventory/README.md) | The single config home: groups, collection variables, placement files, secrets. |

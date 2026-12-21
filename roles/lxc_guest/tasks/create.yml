@@ -8,7 +8,7 @@
 # 1.0, pinned here so a default flip cannot change the semantics): an absent CT
 # is created from the template; an existing one has its description, cores,
 # memory, swap, features, net0, nameserver, hostname and onboot reconciled, and
-# the disk resolves to the rootfs volume it already has. Drift is corrected,
+# the disk and any mount points resolve to the volumes they already have. Drift is corrected,
 # then postcheck proves the result from Proxmox. unprivileged cannot be changed
 # on an existing CT, which is why postcheck asserts it separately.
 - name: "create | Ensure the container exists and matches its description — {{ lxc_guest_vmid }}"
@@ -33,6 +33,7 @@
     features: "{{ lxc_guest_features if lxc_guest_features | length > 0 else omit }}"
     pool: "{{ lxc_guest_pool if lxc_guest_pool | length > 0 else omit }}"
     disk: "{{ lxc_guest_storage }}:{{ lxc_guest_rootfs_gb }}"
+    mounts: "{{ lxc_guest_mounts if lxc_guest_mounts | length > 0 else omit }}"
     netif:
       # net0 as given, carrying the guest's stable MAC (facts.yml) so a
       # recreated guest keeps its DHCP lease.

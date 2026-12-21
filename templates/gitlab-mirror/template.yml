@@ -1,0 +1,38 @@
+---
+# The GitLab mirror template. Loaded by playbooks/bake-template.yml; every input
+# the bake reads is declared here and nowhere else.
+lxc_template_name: gitlab-mirror
+# The GitLab CE release baked in, and this repository's release of the template
+# (X.Y.Z): the artifact, the release tag (gitlab-mirror/v<version>) and the
+# template marker carry the latter. Raise lxc_template_version in every PR that
+# changes the image — a new GitLab release, a changed bake, a changed sync
+# program (the Version Gate refuses the PR otherwise); a released version is
+# immutable. GitLab is installed from its own package repository, signed by the
+# key whose fingerprint is pinned here (GitLab's "package repository signing
+# key", as its package-signatures page publishes it); apt verifies the package
+# against the signed repository metadata, and the bake refuses another key or
+# another version.
+lxc_gitlab_mirror_gitlab_version: "19.7.0"
+lxc_gitlab_mirror_gitlab_package_version: "19.7.0-ce.0"
+lxc_gitlab_mirror_arch: amd64
+lxc_gitlab_mirror_apt_key_fingerprint: "F6403F6544A38863DAA0B6E03F01618A51312F3F"
+lxc_template_version: "0.1.0"
+lxc_template_service_version: "{{ lxc_gitlab_mirror_gitlab_version }}"
+lxc_template_arch: "{{ lxc_gitlab_mirror_arch }}"
+lxc_template_output: "debian-13-{{ lxc_template_name }}_{{ lxc_template_version }}_{{ lxc_template_arch }}.tar.zst"
+# The stock Proxmox system template the bake starts from, over plain HTTP as
+# Proxmox serves it (the checksum is the verification), and its sha512 as
+# published in Proxmox's own signed index, read from a node's pveam-verified copy:
+#   python3 scripts/base_template_checksum.py debian-13-standard_13.6-1_amd64.tar.zst
+# The bake refuses to run while the checksum is empty.
+lxc_template_base_url: "http://download.proxmox.com/images/system/debian-13-standard_13.6-1_amd64.tar.zst"
+lxc_template_base_checksum: >-
+  sha512:4c0c27ca6ceab5ef0b84db57825a00f26157ef1854bafe97297813e1cbe8ecb8cc9c453cab6b3b0efe1ba193a50c47ece1e41d950e411b8730b835b71e9e754b
+# The role entry points run inside the rootfs, in order, over the chroot
+# connection. The guest baseline first (no sshd, no container runtime, the
+# baseline marker), then the service's chroot-safe install.
+lxc_template_bake:
+  - role: get_sybers.lxc.lxc_guest
+    tasks_from: baseline
+  - role: get_sybers.lxc.lxc_gitlab_mirror
+    tasks_from: bake

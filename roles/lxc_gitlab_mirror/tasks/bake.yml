@@ -1,0 +1,240 @@
+---
+# Runs INSIDE the build rootfs over the chroot connection (playbooks/
+# bake-template.yml). Everything that is image content and nothing that is site
+# state: no gitlab.rb, no reconfigure, no tokens, no service start. GitLab's
+# package installs without configuring itself when EXTERNAL_URL is unset (its
+# postinst skips the reconfigure on a fresh install), and the skip file below
+# makes that explicit. The timer is enabled by creating the timers.target.wants
+# link directly (what `systemctl enable` does) because systemd is not running in
+# a chroot.
+- name: "bake | Install the tools the image carries (gh, git, git-lfs, python3, openssl, gpg)"
+  ansible.builtin.apt:
+    name: "{{ lxc_gitlab_mirror_bake_packages }}"
+    state: present
+    update_cache: true
+- name: "bake | The staging directory"
+  ansible.builtin.file:
+    path: "{{ lxc_gitlab_mirror_stage_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# --- The openssh-server dependency, without an SSH daemon -------------------
+- name: "bake | The control directory of the package that provides openssh-server"
+  ansible.builtin.file:
+    path: "{{ lxc_gitlab_mirror_stage_dir }}/nosshd/DEBIAN"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: "bake | Describe the package (provides openssh-server, conflicts with the real one)"
+  ansible.builtin.copy:
+    content: |
+      Package: {{ lxc_gitlab_mirror_nosshd_package }}
+      Version: 1.0
+      Architecture: all
+      Maintainer: get_sybers.lxc <noreply@invalid>
+      Provides: openssh-server
+      Conflicts: openssh-server
+      Section: admin
+      Priority: optional
+      Description: hardened LXC: satisfies openssh-server without an SSH daemon
+       gitlab-ce depends on openssh-server. A get_sybers.lxc guest carries no SSH
+       daemon (it is reached only from its Proxmox node) and serves git over HTTPS, so
+       this empty package stands in for it.
+    dest: "{{ lxc_gitlab_mirror_stage_dir }}/nosshd/DEBIAN/control"
+    owner: root
+    group: root
+    mode: "0644"
+- name: "bake | Build the package"
+  ansible.builtin.command:
+    argv:
+      - dpkg-deb
+      - --root-owner-group
+      - --build
+      - "{{ lxc_gitlab_mirror_stage_dir }}/nosshd"
+      - "{{ lxc_gitlab_mirror_stage_dir }}/{{ lxc_gitlab_mirror_nosshd_package }}.deb"
+    creates: "{{ lxc_gitlab_mirror_stage_dir }}/{{ lxc_gitlab_mirror_nosshd_package }}.deb"
+- name: "bake | Install it"
+  ansible.builtin.apt:
+    deb: "{{ lxc_gitlab_mirror_stage_dir }}/{{ lxc_gitlab_mirror_nosshd_package }}.deb"
+
+# --- GitLab's package repository, signed-by its pinned key ---------------------
+- name: "bake | The apt keyring directory"
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: "bake | Fetch GitLab's package repository signing key (armoured)"
+  ansible.builtin.get_url:
+    url: "{{ lxc_gitlab_mirror_apt_key_url }}"
+    dest: /etc/apt/keyrings/gitlab-mirror-gitlab.asc
+    owner: root
+    group: root
+    mode: "0644"
+- name: "bake | Read the key's fingerprint"
+  ansible.builtin.command:
+    argv: [gpg, --batch, --with-colons, --show-keys, --fingerprint, /etc/apt/keyrings/gitlab-mirror-gitlab.asc]
+  register: __lxc_gitlab_mirror_key
+  changed_when: false
+- name: "bake | The key is GitLab's package repository signing key"
+  ansible.builtin.assert:
+    that: >-
+      lxc_gitlab_mirror_apt_key_fingerprint | upper in
+      (__lxc_gitlab_mirror_key.stdout_lines | select('match', '^fpr:') | map('regex_replace', '^fpr:+([0-9A-Fa-f]+):.*$', '\\1')
+       | map('upper') | list)
+    fail_msg: >-
+      {{ lxc_gitlab_mirror_apt_key_url }} does not carry the key
+      {{ lxc_gitlab_mirror_apt_key_fingerprint }}. GitLab publishes its package
+      signing keys on its package-signatures page; if it rotated the key, pin
+      the new fingerprint in templates/gitlab-mirror/template.yml.
+    quiet: true
+- name: "bake | Dearmour the key"
+  ansible.builtin.command:
+    argv: [gpg, --dearmor, --yes, -o, /etc/apt/keyrings/gitlab-mirror-gitlab.gpg, /etc/apt/keyrings/gitlab-mirror-gitlab.asc]
+    creates: /etc/apt/keyrings/gitlab-mirror-gitlab.gpg
+- name: "bake | Declare the repository (signed-by)"
+  ansible.builtin.copy:
+    content: >-
+      deb [arch={{ lxc_gitlab_mirror_arch }} signed-by=/etc/apt/keyrings/gitlab-mirror-gitlab.gpg]
+      {{ lxc_gitlab_mirror_apt_uri }} {{ lxc_gitlab_mirror_apt_suite }} {{ lxc_gitlab_mirror_apt_components }}
+
+    dest: /etc/apt/sources.list.d/gitlab-mirror-gitlab.list
+    owner: root
+    group: root
+    mode: "0644"
+- name: "bake | Pin gitlab-ce to the release the manifest names (never upgraded by apt)"
+  ansible.builtin.copy:
+    content: |
+      Package: gitlab-ce
+      Pin: version {{ lxc_gitlab_mirror_gitlab_package_version }}
+      Pin-Priority: 1001
+    dest: /etc/apt/preferences.d/gitlab-mirror-gitlab-ce
+    owner: root
+    group: root
+    mode: "0644"
+
+# --- GitLab, installed but not configured --------------------------------------
+- name: "bake | GitLab's configuration directory"
+  ansible.builtin.file:
+    path: /etc/gitlab
+    state: directory
+    owner: root
+    group: root
+    mode: "0775"
+- name: "bake | Never reconfigure on a package upgrade (upgrades are deliberate; server reconfigures)"
+  ansible.builtin.copy:
+    content: ""
+    dest: /etc/gitlab/skip-auto-reconfigure
+    owner: root
+    group: root
+    mode: "0644"
+- name: "bake | Install gitlab-ce at the pinned version"
+  ansible.builtin.apt:
+    name: "gitlab-ce={{ lxc_gitlab_mirror_gitlab_package_version }}"
+    state: present
+    update_cache: true
+  environment:
+    EXTERNAL_URL: ""
+- name: "bake | Read the installed version"
+  ansible.builtin.command:
+    argv: [dpkg-query, --show, --showformat, "${Version}", gitlab-ce]
+  register: __lxc_gitlab_mirror_installed
+  changed_when: false
+- name: "bake | The installed package is the pinned release"
+  ansible.builtin.assert:
+    that: (__lxc_gitlab_mirror_installed.stdout | trim) == lxc_gitlab_mirror_gitlab_package_version
+    fail_msg: >-
+      gitlab-ce is '{{ __lxc_gitlab_mirror_installed.stdout | trim }}', not
+      {{ lxc_gitlab_mirror_gitlab_package_version }}: the repository does not
+      carry the release the manifest names.
+    quiet: true
+- name: "bake | No SSH daemon came with it"
+  ansible.builtin.stat:
+    path: /usr/sbin/sshd
+  register: __lxc_gitlab_mirror_sshd
+- name: "bake | Refuse an image that carries sshd"
+  ansible.builtin.assert:
+    that: not __lxc_gitlab_mirror_sshd.stat.exists
+    fail_msg: "/usr/sbin/sshd exists after the GitLab install; the image must not carry an SSH daemon (premise rule 2)."
+    quiet: true
+
+# --- The sync service: program, user, units ------------------------------------
+- name: "bake | The sync service's unprivileged user"
+  ansible.builtin.user:
+    name: "{{ lxc_gitlab_mirror_sync_user }}"
+    home: "{{ lxc_gitlab_mirror_state_dir }}"
+    create_home: false
+    system: true
+    shell: /usr/sbin/nologin
+- name: "bake | The program and configuration directories"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ lxc_gitlab_mirror_sync_lib }}", group: root, mode: "0755" }
+    - { path: "{{ lxc_gitlab_mirror_config_dir }}", group: "{{ lxc_gitlab_mirror_sync_user }}", mode: "0750" }
+  loop_control:
+    label: "{{ item.path }}"
+- name: "bake | Install the sync program"
+  ansible.builtin.copy:
+    src: gitlab_mirror_sync.py
+    dest: "{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_sync.py"
+    owner: root
+    group: root
+    mode: "0644"
+- name: "bake | Install its command"
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # gitlab-mirror-sync — baked by get_sybers.lxc.lxc_gitlab_mirror. A run by
+      # hand goes through the unit, so it runs as the service user with its
+      # credentials: systemctl start gitlab-mirror-sync@run.service
+      exec /usr/bin/python3 -I {{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_sync.py "$@"
+    dest: "{{ lxc_gitlab_mirror_sync_bin }}"
+    owner: root
+    group: root
+    mode: "0755"
+- name: "bake | The sync program passes its self-test"
+  ansible.builtin.command:
+    argv: ["{{ lxc_gitlab_mirror_sync_bin }}", self-test]
+  changed_when: false
+- name: "bake | Install the sync units"
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - gitlab-mirror-sync@.service
+    - gitlab-mirror-sync.timer
+- name: "bake | The timers.target.wants directory"
+  ansible.builtin.file:
+    path: /etc/systemd/system/timers.target.wants
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: "bake | Enable the weekly timer"
+  ansible.builtin.file:
+    src: /etc/systemd/system/gitlab-mirror-sync.timer
+    dest: /etc/systemd/system/timers.target.wants/gitlab-mirror-sync.timer
+    state: link
+    owner: root
+    group: root
+- name: "bake | Remove the staging directory"
+  ansible.builtin.file:
+    path: "{{ lxc_gitlab_mirror_stage_dir }}"
+    state: absent
+- name: "bake | Stop any gpg agent the key check spawned"
+  ansible.builtin.command:
+    argv: [gpgconf, --kill, all]
+  changed_when: false
+  failed_when: false

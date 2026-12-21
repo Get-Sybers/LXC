@@ -1,0 +1,14 @@
+---
+# Node side, opt-in. lxc_guest refuses without lxc_guest_confirm_destroy=true
+# on the command line and refuses a CT that is not the one described here.
+# Destroying the CT destroys its data volume with it: every mirrored repository.
+- name: "remove | Destroy the GitLab mirror LXC through lxc_guest"
+  ansible.builtin.include_role:
+    name: get_sybers.lxc.lxc_guest
+    tasks_from: remove
+  vars:
+    lxc_guest_node: "{{ lxc_gitlab_mirror_node }}"
+    lxc_guest_vmid: "{{ lxc_gitlab_mirror_vmid }}"
+    lxc_guest_hostname: "{{ lxc_gitlab_mirror_hostname }}"
+    lxc_guest_template: "{{ lxc_gitlab_mirror_template }}"
+    lxc_guest_net0: "{{ lxc_gitlab_mirror_net0 }}"

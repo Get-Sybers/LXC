@@ -27,6 +27,7 @@ on:
           - distrobuilder
           - velociraptor
           - ghost9
+          - gitlab-mirror
       publish:
         description: "Publish the bake as the ghcr.io/<owner>/lxc/<name>:v<version> package (signed, attested; from main only)"
         required: false

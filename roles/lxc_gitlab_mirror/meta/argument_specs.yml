@@ -1,0 +1,582 @@
+---
+argument_specs:
+  container:
+    short_description: >-
+      Ensure the GitLab mirror LXC, with its repository volume, through lxc_guest and add it to the play inventory.
+    description:
+      - >-
+        Runs on the Proxmox node (hosts: localhost, connection: local). Hands this role's placement inputs, the repository volume
+        as mount point mp0 among them, to get_sybers.lxc.lxc_guest, which preflights, creates, starts, waits for and add_hosts
+        the container into lxc_gitlab_mirror_group over proxmox_pct_remote.
+    options:
+      lxc_gitlab_mirror_node:
+        type: "str"
+        required: false
+        description: "PVE node the CT is created on. Computed default: the collection variable lxc_node."
+      lxc_gitlab_mirror_vmid:
+        type: "int"
+        required: false
+        default: 0
+        description: "CT id (VMID). Required in practice: lxc_guest refuses 0; the inventory or -e sets it."
+      lxc_gitlab_mirror_hostname:
+        type: "str"
+        required: false
+        default: "gitlab-mirror"
+        description: "Hostname of the CT; also its key in the play inventory."
+      lxc_gitlab_mirror_template_version:
+        type: "str"
+        required: false
+        default: "0.1.0"
+        description: >-
+          This repository's release of the gitlab-mirror template (X.Y.Z): names the artifact and the tag; server refuses a guest
+          baked at another.
+      lxc_gitlab_mirror_template_name:
+        type: "str"
+        required: false
+        default: "gitlab-mirror"
+        description: "The template's image name under the registry."
+      lxc_gitlab_mirror_template_registry_base:
+        type: "str"
+        required: false
+        description: >-
+          Registry the OCI image is pulled from. Computed default: lxc_template_registry_base, else ghcr.io/get-sybers/lxc.
+      lxc_gitlab_mirror_template_image:
+        type: "str"
+        required: false
+        description: >-
+          GHCR OCI image ref pulled with Proxmox's OCI support. Computed default: <registry_base>/<name>:v<version>.
+      lxc_gitlab_mirror_template_file:
+        type: "str"
+        required: false
+        description: >-
+          File name of the released template. Computed default: debian-13-gitlab-mirror_<version>_<arch>.tar.zst.
+      lxc_gitlab_mirror_template:
+        type: "str"
+        required: false
+        description: "storage:vztmpl/<file> of the OCI import, named per release."
+      lxc_gitlab_mirror_template_url:
+        type: "str"
+        required: false
+        description: "Where lxc_guest fetches the template tarball when it is not in the cache (the fallback)."
+      lxc_gitlab_mirror_template_checksum:
+        type: "str"
+        required: false
+        default: ""
+        description: >-
+          sha256:<hex> of the released template tarball, pinned in the inventory; required for a tarball fetch.
+      lxc_gitlab_mirror_storage:
+        type: "str"
+        required: false
+        description: "Storage for the CT rootfs. Computed default: the collection variable lxc_storage."
+      lxc_gitlab_mirror_rootfs_gb:
+        type: "int"
+        required: false
+        default: 64
+        description: >-
+          Rootfs size: GitLab (40 GB) and its PostgreSQL database (5 to 12 GB). The repositories are on the data volume.
+      lxc_gitlab_mirror_cores:
+        type: "int"
+        required: false
+        default: 4
+      lxc_gitlab_mirror_memory_mb:
+        type: "int"
+        required: false
+        default: 8192
+      lxc_gitlab_mirror_net0:
+        type: "str"
+        required: false
+        description: "Full Proxmox net0 spec. Computed default: DHCP on the collection variable lxc_bridge."
+      lxc_gitlab_mirror_nameserver:
+        type: "str"
+        required: false
+        default: ""
+      lxc_gitlab_mirror_features:
+        type: "list"
+        required: false
+        elements: "str"
+        default:
+          - "nesting=1"
+        description: >-
+          Container features; nesting=1 because Debian 13's systemd 257 needs it. The CT stays unprivileged.
+      lxc_gitlab_mirror_onboot:
+        type: "bool"
+        required: false
+        default: true
+      lxc_gitlab_mirror_pool:
+        type: "str"
+        required: false
+        default: ""
+      lxc_gitlab_mirror_group:
+        type: "str"
+        required: false
+        default: "gitlab_mirror"
+        description: "Play-inventory group the running CT is added to."
+      lxc_gitlab_mirror_data_storage:
+        type: "str"
+        required: false
+        description: >-
+          Storage the repository volume (mp0) is created on: local SSD or a local ZFS pool, never NFS. Computed default: lxc_storage.
+      lxc_gitlab_mirror_data_gb:
+        type: "int"
+        required: false
+        default: 4096
+        description: "Size of the repository volume in GB; grow it later with pct resize."
+      lxc_gitlab_mirror_data_path:
+        type: "str"
+        required: false
+        default: "/srv/gitlab-mirror"
+        description: "Where the repository volume is mounted inside the CT."
+      lxc_gitlab_mirror_data_backup:
+        type: "bool"
+        required: false
+        default: true
+        description: "Include the repository volume in vzdump backups (backup=1)."
+      lxc_gitlab_mirror_mounts:
+        type: "dict"
+        required: false
+        description: "Mount points handed to lxc_guest. Computed default: mp0 from the four data inputs above."
+  connect:
+    short_description: "Add the running GitLab mirror LXC to the play inventory through lxc_guest (no ensure path)."
+    options:
+      lxc_gitlab_mirror_node:
+        type: "str"
+        required: false
+        description: "PVE node the CT is created on. Computed default: the collection variable lxc_node."
+      lxc_gitlab_mirror_vmid:
+        type: "int"
+        required: false
+        default: 0
+        description: "CT id (VMID). Required in practice: lxc_guest refuses 0; the inventory or -e sets it."
+      lxc_gitlab_mirror_hostname:
+        type: "str"
+        required: false
+        default: "gitlab-mirror"
+        description: "Hostname of the CT; also its key in the play inventory."
+      lxc_gitlab_mirror_group:
+        type: "str"
+        required: false
+        default: "gitlab_mirror"
+        description: "Play-inventory group the running CT is added to."
+  bake:
+    short_description: >-
+      Bake GitLab CE, gh, git-lfs and the sync service into a build rootfs (chroot-safe; no configuration, no start).
+    description:
+      - >-
+        Runs inside the build rootfs over community.general.chroot, from playbooks/bake-template.yml. Installs the tools from
+        Debian, an empty local package that provides openssh-server (gitlab-ce depends on it; the guest carries no SSH daemon),
+        GitLab's package repository signed-by its key after checking the key's fingerprint, gitlab-ce at the pinned version without
+        configuring it, the sync program, its user and its units, and the weekly timer's wants link. Everything site-specific
+        is left to server.
+    options:
+      lxc_gitlab_mirror_gitlab_version:
+        type: "str"
+        required: false
+        default: "19.7.0"
+        description: >-
+          GitLab CE release to bake (the marker's service=); server refuses a template that carries another.
+      lxc_gitlab_mirror_gitlab_package_version:
+        type: "str"
+        required: false
+        description: "The Debian package version. Computed default: <gitlab_version>-ce.0."
+      lxc_gitlab_mirror_arch:
+        type: "str"
+        required: false
+        default: "amd64"
+      lxc_gitlab_mirror_apt_key_url:
+        type: "str"
+        required: false
+        default: "https://packages.gitlab.com/gpgkey/gpg.key"
+        description: "GitLab's package repository signing key."
+      lxc_gitlab_mirror_apt_key_fingerprint:
+        type: "str"
+        required: false
+        default: "F6403F6544A38863DAA0B6E03F01618A51312F3F"
+        description: "The fingerprint the key must carry; the bake refuses any other."
+      lxc_gitlab_mirror_apt_uri:
+        type: "str"
+        required: false
+        default: "https://packages.gitlab.com/gitlab/gitlab-ce/debian/trixie"
+      lxc_gitlab_mirror_apt_suite:
+        type: "str"
+        required: false
+        default: "trixie"
+      lxc_gitlab_mirror_apt_components:
+        type: "str"
+        required: false
+        default: "main"
+      lxc_gitlab_mirror_bake_packages:
+        type: "list"
+        required: false
+        elements: "str"
+        default:
+          - "ca-certificates"
+          - "curl"
+          - "gpg"
+          - "git"
+          - "git-lfs"
+          - "gh"
+          - "python3"
+          - "openssl"
+          - "perl"
+          - "sqlite3"
+        description: >-
+          Debian packages baked in beside GitLab: gh, git, git-lfs, python3, openssl and the key tools.
+      lxc_gitlab_mirror_stage_dir:
+        type: "str"
+        required: false
+        default: "/var/tmp/gitlab-mirror-bake"
+      lxc_gitlab_mirror_nosshd_package:
+        type: "str"
+        required: false
+        default: "get-sybers-lxc-no-sshd"
+        description: >-
+          Name of the local, empty package that provides openssh-server for gitlab-ce's dependency, so no SSH daemon is installed.
+      lxc_gitlab_mirror_sync_user:
+        type: "str"
+        required: false
+        default: "gitlab-mirror"
+      lxc_gitlab_mirror_config_dir:
+        type: "str"
+        required: false
+        default: "/etc/gitlab-mirror"
+      lxc_gitlab_mirror_sync_lib:
+        type: "str"
+        required: false
+        default: "/usr/local/lib/gitlab-mirror"
+      lxc_gitlab_mirror_sync_bin:
+        type: "str"
+        required: false
+        default: "/usr/local/sbin/gitlab-mirror-sync"
+      lxc_gitlab_mirror_state_dir:
+        type: "str"
+        required: false
+        description: >-
+          The sync service's state (its SQLite database, the reports). Computed default: <data_path>/sync.
+  server:
+    short_description: "Configure and start the GitLab mirror inside a CT created from the released template."
+    description:
+      - >-
+        Runs inside the CT (over proxmox_pct_remote). Refuses a guest without the lxc_guest baseline marker or without the gitlab-mirror
+        template marker at this role's version, and a repository path that is not a mount point; opens HTTPS to the allowed sources,
+        places or generates the certificate, writes gitlab.rb and reconfigures when it changed, creates the mirror group, its
+        bot and the bot's token through GitLab's REST API (with a one-day administrator token it revokes), stores the GitHub token,
+        writes the sync configuration and schedule, and verifies GitLab, both tokens and the timer. It installs nothing: GitLab
+        and the sync service come from the template.
+    options:
+      lxc_gitlab_mirror_template_version:
+        type: "str"
+        required: false
+        default: "0.1.0"
+        description: "The template release the guest must carry."
+      lxc_gitlab_mirror_gitlab_version:
+        type: "str"
+        required: false
+        default: "19.7.0"
+        description: "The GitLab release the template must carry."
+      lxc_gitlab_mirror_baseline_marker:
+        type: "str"
+        required: false
+        description: "Marker lxc_guest's baseline writes. Computed default: lxc_baseline_marker_path."
+      lxc_gitlab_mirror_template_marker:
+        type: "str"
+        required: false
+        description: "Marker the bake writes. Computed default: lxc_template_marker_path."
+      lxc_gitlab_mirror_gitlab_ctl:
+        type: "str"
+        required: false
+        default: "/opt/gitlab/bin/gitlab-ctl"
+      lxc_gitlab_mirror_sync_bin:
+        type: "str"
+        required: false
+        default: "/usr/local/sbin/gitlab-mirror-sync"
+      lxc_gitlab_mirror_sync_user:
+        type: "str"
+        required: false
+        default: "gitlab-mirror"
+      lxc_gitlab_mirror_config_dir:
+        type: "str"
+        required: false
+        default: "/etc/gitlab-mirror"
+      lxc_gitlab_mirror_data_path:
+        type: "str"
+        required: false
+        default: "/srv/gitlab-mirror"
+      lxc_gitlab_mirror_state_dir:
+        type: "str"
+        required: false
+      lxc_gitlab_mirror_require_data_mount:
+        type: "bool"
+        required: false
+        default: true
+        description: "Refuse to configure GitLab while the data path is not a mount point."
+      lxc_gitlab_mirror_external_url:
+        type: "str"
+        required: false
+        default: ""
+        description: >-
+          Required. The https:// URL people reach GitLab at, no path; its host resolves on the LAN to the CT.
+      lxc_gitlab_mirror_tls_cert:
+        type: "str"
+        required: false
+        default: ""
+        description: >-
+          PEM certificate for the host (from the vaulted secrets file); empty generates a self-signed one.
+      lxc_gitlab_mirror_tls_key:
+        type: "str"
+        required: false
+        default: ""
+        description: "SECRET. PEM key of lxc_gitlab_mirror_tls_cert."
+      lxc_gitlab_mirror_tls_ca:
+        type: "str"
+        required: false
+        default: ""
+        description: "PEM CA of a provided certificate when Debian does not already trust it."
+      lxc_gitlab_mirror_tls_days:
+        type: "int"
+        required: false
+        default: 3650
+        description: "Lifetime of a generated self-signed certificate."
+      lxc_gitlab_mirror_port:
+        type: "int"
+        required: false
+        description: "The HTTPS port the firewall opens. Computed default: the port external_url names, else 443."
+      lxc_gitlab_mirror_allowed_sources:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: >-
+          Source CIDRs (IPv4 or IPv6) allowed to reach HTTPS; empty allows any. Set the LAN prefix to keep it LAN-only.
+      lxc_gitlab_mirror_firewall_allow:
+        type: "list"
+        elements: "dict"
+        required: false
+        description: "Inbound ports the per-guest firewall opens (default-deny otherwise)."
+        options:
+          proto:
+            type: "str"
+            required: false
+            default: "tcp"
+          port:
+            type: "int"
+            required: true
+          comment:
+            type: "str"
+            required: false
+      lxc_gitlab_mirror_puma_workers:
+        type: "int"
+        required: false
+        default: 2
+      lxc_gitlab_mirror_sidekiq_concurrency:
+        type: "int"
+        required: false
+        default: 10
+      lxc_gitlab_mirror_time_zone:
+        type: "str"
+        required: false
+        default: "UTC"
+      lxc_gitlab_mirror_gitlab_rb_extra:
+        type: "str"
+        required: false
+        default: ""
+        description: "Further gitlab.rb lines (Ruby), appended verbatim. Never a secret."
+      lxc_gitlab_mirror_group_path:
+        type: "str"
+        required: false
+        default: "mirror"
+        description: "The GitLab group every mirror project lives under."
+      lxc_gitlab_mirror_bot_username:
+        type: "str"
+        required: false
+        default: "mirror-bot"
+        description: "The bot account that owns the mirror group and nothing else."
+      lxc_gitlab_mirror_bot_token_days:
+        type: "int"
+        required: false
+        default: 364
+        description: "Lifetime of a token issued to the bot (GitLab's ceiling is 365)."
+      lxc_gitlab_mirror_bot_token_renew_days:
+        type: "int"
+        required: false
+        default: 30
+        description: "Issue the bot a new token when its current one has fewer days left than this."
+      lxc_gitlab_mirror_schedule:
+        type: "str"
+        required: false
+        default: "Sun *-*-* 03:00:00"
+        description: "systemd OnCalendar of the weekly run."
+      lxc_gitlab_mirror_budget_gb:
+        type: "int"
+        required: false
+        default: 3500
+        description: >-
+          Storage budget in GB; when reached, new repositories are skipped and reported, existing ones keep updating. 0 for none.
+      lxc_gitlab_mirror_free_reserve_percent:
+        type: "int"
+        required: false
+        default: 15
+        description: "Free space kept for git repacking."
+      lxc_gitlab_mirror_max_repo_gb:
+        type: "int"
+        required: false
+        default: 20
+        description: "Per-repository size limit."
+      lxc_gitlab_mirror_size_allow:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: "Repositories (host/owner/name, globs) exempt from the size limit."
+      lxc_gitlab_mirror_include:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: "Always mirrored, whatever the tier, size or budget (host/owner/name, globs)."
+      lxc_gitlab_mirror_exclude:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: "Never mirrored (host/owner/name, globs)."
+      lxc_gitlab_mirror_release_include:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: "Repositories whose release files are copied too."
+      lxc_gitlab_mirror_reference_hosts:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: "Hosts references are followed to; empty follows every public HTTPS git host."
+      lxc_gitlab_mirror_concurrency:
+        type: "int"
+        required: false
+        default: 2
+        description: "Clones and fetches at once."
+      lxc_gitlab_mirror_max_scan_file_kb:
+        type: "int"
+        required: false
+        default: 1024
+        description: "Text files larger than this are not searched for references."
+      lxc_gitlab_mirror_max_manifest_kb:
+        type: "int"
+        required: false
+        default: 16384
+        description: "Manifests and lockfiles larger than this are not parsed."
+      lxc_gitlab_mirror_fsck_period_weeks:
+        type: "int"
+        required: false
+        default: 4
+        description: "Every repository is fsck'd once in this many weeks."
+      lxc_gitlab_mirror_failing_after_runs:
+        type: "int"
+        required: false
+        default: 2
+        description: "Consecutive failed runs before a mirrored repository is marked failing."
+      lxc_gitlab_mirror_attempts:
+        type: "int"
+        required: false
+        default: 3
+        description: "Tries per repository per run, with backoff."
+      lxc_gitlab_mirror_notify_failure_ratio:
+        type: "float"
+        required: false
+        default: 0.05
+        description: "A run whose failure ratio passes this opens an issue in the reports project."
+      lxc_gitlab_mirror_notify_webhook:
+        type: "str"
+        required: false
+        default: ""
+        description: "URL the failure notification is also POSTed to (JSON); empty for none."
+      lxc_gitlab_mirror_token_warn_days:
+        type: "int"
+        required: false
+        default: 14
+        description: "The report warns this many days before the GitHub token expires."
+      lxc_gitlab_mirror_keep_work_clones:
+        type: "bool"
+        required: false
+        default: false
+        description: >-
+          Keep working clones between runs (a second copy of every repository) instead of re-reading them from GitLab.
+      lxc_gitlab_mirror_skip_recent_hours:
+        type: "int"
+        required: false
+        default: 72
+        description: "A run started again after an interruption skips what it fetched this recently (M6: resume)."
+      lxc_gitlab_mirror_lfs:
+        type: "bool"
+        required: false
+        default: true
+        description: "Copy Git LFS objects."
+      lxc_gitlab_mirror_deps_dev_url:
+        type: "str"
+        required: false
+        default: "https://api.deps.dev/v3"
+        description: "The deps.dev API that resolves package names to source repositories."
+      lxc_gitlab_mirror_deps_cache_days:
+        type: "int"
+        required: false
+        default: 30
+      lxc_gitlab_mirror_extra_config:
+        type: "dict"
+        required: false
+        default: {}
+        description: "Further config.json keys, merged over the ones this role writes."
+      lxc_gitlab_mirror_root_password:
+        type: "str"
+        required: false
+        default: ""
+        description: >-
+          SECRET. GitLab's initial administrator password (12+ characters); required. Set once, managed in GitLab afterwards.
+      lxc_gitlab_mirror_github_token:
+        type: "str"
+        required: false
+        default: ""
+        description: "SECRET. Read-only GitHub token that reads your repositories, stars and follows; required."
+  sync:
+    short_description: "Start a sync action by hand inside the CT: run, dry-run or one repository."
+    options:
+      lxc_gitlab_mirror_sync_action:
+        type: "str"
+        required: false
+        default: "dry-run"
+        choices:
+          - "run"
+          - "dry-run"
+          - "repo"
+        description: >-
+          run starts the weekly run now; dry-run lists what it would mirror; repo mirrors one repository and what it names.
+      lxc_gitlab_mirror_sync_repo:
+        type: "str"
+        required: false
+        default: ""
+        description: "host/owner/name for the repo action."
+      lxc_gitlab_mirror_state_dir:
+        type: "str"
+        required: false
+  remove:
+    short_description: >-
+      Tear the GitLab mirror LXC down through lxc_guest (opt-in: lxc_guest_confirm_destroy=true). Its repository volume goes with
+      it.
+    description:
+      - >-
+        Placement inputs as for container; only node, vmid and hostname decide which CT is destroyed.
+    options:
+      lxc_gitlab_mirror_node:
+        type: "str"
+        required: false
+        description: "PVE node the CT is created on. Computed default: the collection variable lxc_node."
+      lxc_gitlab_mirror_vmid:
+        type: "int"
+        required: false
+        default: 0
+        description: "CT id (VMID). Required in practice: lxc_guest refuses 0; the inventory or -e sets it."
+      lxc_gitlab_mirror_hostname:
+        type: "str"
+        required: false
+        default: "gitlab-mirror"
+        description: "Hostname of the CT; also its key in the play inventory."

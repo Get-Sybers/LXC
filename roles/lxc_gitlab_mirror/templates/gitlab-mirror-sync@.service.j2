@@ -1,0 +1,55 @@
+# {{ ansible_managed }}
+# One sync action per instance: run (the weekly run, started by the timer),
+# dry-run (lists, clones nothing) or repo=<host/owner/name>, escaped with
+# `systemd-escape` (e.g. systemctl start "gitlab-mirror-sync@$(systemd-escape repo=github.com/o/r).service").
+[Unit]
+Description=GitLab mirror sync (%I)
+Documentation=file://{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_sync.py
+After=network-online.target gitlab-runsvdir.service
+Wants=network-online.target
+# Nothing to do until the role's server entry point has configured the guest.
+ConditionPathExists={{ lxc_gitlab_mirror_config_dir }}/config.json
+
+[Service]
+Type=oneshot
+User={{ lxc_gitlab_mirror_sync_user }}
+Group={{ lxc_gitlab_mirror_sync_user }}
+WorkingDirectory={{ lxc_gitlab_mirror_state_dir }}
+Environment=HOME={{ lxc_gitlab_mirror_state_dir }}
+# The two tokens reach the service as systemd credentials: root-only files on
+# disk, copied into a private directory only this unit's process can read.
+LoadCredential=github-token:{{ lxc_gitlab_mirror_config_dir }}/github-token
+LoadCredential=gitlab-token:{{ lxc_gitlab_mirror_config_dir }}/gitlab-token
+ExecStart={{ lxc_gitlab_mirror_sync_bin }} unit %I
+# A run can take longer than a week the first time; it finishes before the next
+# one starts (the timer does not start an active unit, and the run takes a lock).
+TimeoutStartSec=infinity
+# 75: another run holds the lock.
+SuccessExitStatus=75
+Nice=10
+IOSchedulingClass=idle
+# Least-privilege sandbox (premise rule 11).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ lxc_gitlab_mirror_state_dir }}
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# gh and git-lfs are Go programs, whose resolver may read interfaces over netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0027

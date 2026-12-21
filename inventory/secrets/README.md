@@ -81,3 +81,29 @@ ansible-vault encrypt ghost9.yml
 
 Run the deploy with `-e @inventory/secrets/ghost9.yml --ask-vault-pass`. The n8n owner is created once, when absent, and managed in n8n
 afterwards. See `doc/howto/deploy-ghost9.md`.
+
+## `gitlab-mirror.yml`
+
+Gives `playbooks/deploy-gitlab-mirror.yml` GitLab's initial administrator password and the read-only GitHub token the sync service
+reads your repositories, stars and follows with (and, optionally, a certificate for the mirror's host). There is no template for it in
+the repository: write it with these variables and encrypt it:
+
+```bash
+cat > gitlab-mirror.yml <<'YAML'
+---
+lxc_gitlab_mirror_root_password: "<GitLab's initial administrator password, 12 characters or more>"
+lxc_gitlab_mirror_github_token: "<the read-only GitHub token>"
+# Optional: a certificate for the external URL's host (PEM). Without one, a self-signed certificate is generated.
+# lxc_gitlab_mirror_tls_cert: |
+#   -----BEGIN CERTIFICATE-----
+# lxc_gitlab_mirror_tls_key: |
+#   <the matching private key>
+# lxc_gitlab_mirror_tls_ca: |
+#   <the issuing CA, when Debian does not already trust it>
+YAML
+ansible-vault encrypt gitlab-mirror.yml
+```
+
+Run the deploy with `-e @inventory/secrets/gitlab-mirror.yml --ask-vault-pass`. The administrator password is set on the first
+reconfigure only; change it in GitLab afterwards. The token's scopes, and how to renew it before it expires, are in
+`doc/howto/deploy-gitlab-mirror.md`.

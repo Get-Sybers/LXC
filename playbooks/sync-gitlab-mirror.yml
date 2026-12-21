@@ -1,0 +1,35 @@
+---
+# Start a sync by hand in the GitLab mirror LXC that deploy-gitlab-mirror.yml
+# created (W4). Play 1 reaches the running CT through lxc_guest's connect (pct
+# exec, never SSH); play 2 starts the action through its systemd unit, so it
+# runs as the service user, with its credentials, under the run lock. Run ON the
+# node that hosts the CT. No PVE API call is made.
+#
+#   ansible-playbook playbooks/sync-gitlab-mirror.yml                        # dry run: what would be mirrored, and its size
+#   ansible-playbook playbooks/sync-gitlab-mirror.yml -e lxc_gitlab_mirror_sync_action=run
+#   ansible-playbook playbooks/sync-gitlab-mirror.yml -e lxc_gitlab_mirror_sync_action=repo \
+#     -e lxc_gitlab_mirror_sync_repo=github.com/<owner>/<name>
+#
+# A run and a repo action return at once; follow them in the CT with
+# `journalctl -fu 'gitlab-mirror-sync@*'`. The report lands in the mirror's
+# reports project when the run ends.
+- name: "Reach the running GitLab mirror LXC"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: "Node admission gate"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_preflight
+    - name: "Add the GitLab mirror CT to the play inventory"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: connect
+- name: "Start the sync action inside the LXC"
+  hosts: gitlab_mirror
+  gather_facts: false
+  tasks:
+    - name: "Start the dry run, the run or the one repository"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: sync

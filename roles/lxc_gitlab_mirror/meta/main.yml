@@ -1,0 +1,19 @@
+---
+galaxy_info:
+  role_name: lxc_gitlab_mirror
+  namespace: get_sybers
+  author: Get-Sybers
+  description: >-
+    Deploy a GitLab Community Edition mirror of every repository a GitHub
+    account depends on (what it owns, what it and the accounts it follows have
+    starred, and everything those name, followed to the end), with full
+    history, refreshed weekly by a sandboxed sync service that uses the gh CLI,
+    in a hardened Debian LXC. The container itself comes from lxc_guest.
+  company: Get-Sybers
+  license: AGPL-3.0-only
+  min_ansible_version: "2.19.0"
+  platforms:
+    - name: Debian
+      versions: [trixie]
+  galaxy_tags: [gitlab, mirror, git, proxmox, lxc]
+dependencies: []

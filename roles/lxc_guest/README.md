@@ -56,6 +56,7 @@ never match. A container created before this collection existed carries neither 
 | `lxc_guest_storage` | `{{ lxc_storage }}` | Rootfs storage (the shared Ceph pool for HA). |
 | `lxc_guest_net0` | DHCP on `{{ lxc_bridge }}` | Full Proxmox `net0`; must carry `bridge=`. A `hwaddr=` in it is kept. |
 | `lxc_guest_hwaddr` | `""` | The guest's MAC, what the DHCP server leases the address to. Empty: derived from the CT id under the collection's locally administered prefix (`02:4C:58:<id>`), so a recreated guest keeps its lease without anyone recording a value; `postcheck` asserts it from Proxmox. |
+| `lxc_guest_mounts` | `{}` | Extra volumes as Proxmox mount points (`mpN` → `storage:size-in-GB,mp=/path[,backup=1]`), created with the CT and kept across reconciles. |
 | `lxc_guest_features` | `[]` | e.g. `["nesting=1"]` — Debian 13's systemd 257 needs it; the CT stays unprivileged. |
 | `lxc_guest_group` | `lxc_guests` | Play-inventory group `connect` adds the CT to. |
 | `lxc_guest_baseline_marker` | `{{ lxc_baseline_marker_path }}` | Marker path inside the guest; service roles assert it. |
