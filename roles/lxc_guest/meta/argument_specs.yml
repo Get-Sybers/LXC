@@ -93,6 +93,13 @@ argument_specs:
         required: false
         default: ""
         description: "Optional DNS server for the CT (empty => inherit from DHCP/host)."
+      lxc_guest_mounts:
+        type: dict
+        required: false
+        default: {}
+        description: >-
+          Extra volumes as Proxmox mount points (mpN -> "storage:size-in-GB,mp=/path[,backup=1]"),
+          created with the CT; empty for none.
       lxc_guest_features:
         type: list
         elements: str

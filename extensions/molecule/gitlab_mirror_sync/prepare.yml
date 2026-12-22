@@ -1,0 +1,11 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The sync program shells out to git
+      ansible.builtin.apt:
+        name: git
+        state: present
+        update_cache: true

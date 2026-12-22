@@ -1,0 +1,340 @@
+---
+# Runs INSIDE the running CT over proxmox_pct_remote. The image content is
+# already there (tasks/bake.yml, in the released template); this does the
+# site-specific rest: the certificate, gitlab.rb and the reconfigure, the bot
+# account and its token, the GitHub token, the sync service's configuration and
+# schedule, and the checks.
+- name: "server | Stat the lxc_guest baseline marker"
+  ansible.builtin.stat:
+    path: "{{ lxc_gitlab_mirror_baseline_marker }}"
+  register: __lxc_gitlab_mirror_baseline
+- name: "server | Refuse a guest that has not been through the hardened baseline"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_baseline.stat.exists
+    fail_msg: >-
+      {{ lxc_gitlab_mirror_baseline_marker }} is absent, so this guest has not
+      been through get_sybers.lxc.lxc_guest's baseline (no SSH daemon, no
+      container runtime). The released gitlab-mirror template carries it; a
+      guest created from anything else is not configured by this role.
+    quiet: true
+- name: "server | Read the template marker"
+  ansible.builtin.slurp:
+    src: "{{ lxc_gitlab_mirror_template_marker }}"
+  register: __lxc_gitlab_mirror_tmpl
+  failed_when: false
+- name: "server | Parse the template marker"
+  ansible.builtin.set_fact:
+    __lxc_gitlab_mirror_tmpl_fields: >-
+      {{ dict((__lxc_gitlab_mirror_tmpl.content | default('') | b64decode).splitlines()
+              | select('search', '=') | map('split', '=', 1) | list) }}
+- name: "server | Refuse a guest that was not created from the gitlab-mirror template"
+  ansible.builtin.assert:
+    that:
+      - __lxc_gitlab_mirror_tmpl_fields['name'] | default('') == 'gitlab-mirror'
+      - __lxc_gitlab_mirror_tmpl_fields['version'] | default('') == lxc_gitlab_mirror_template_version | string
+      - __lxc_gitlab_mirror_tmpl_fields['service'] | default('') == lxc_gitlab_mirror_gitlab_version | string
+    fail_msg: >-
+      {{ lxc_gitlab_mirror_template_marker }} says
+      name={{ __lxc_gitlab_mirror_tmpl_fields['name'] | default('<absent>') }}
+      version={{ __lxc_gitlab_mirror_tmpl_fields['version'] | default('<absent>') }}
+      service={{ __lxc_gitlab_mirror_tmpl_fields['service'] | default('<absent>') }};
+      this role configures GitLab {{ lxc_gitlab_mirror_gitlab_version }} from
+      template release {{ lxc_gitlab_mirror_template_version }}. GitLab is baked
+      into the released template (templates/gitlab-mirror), never installed into
+      a running guest. Create the CT from the matching release.
+    quiet: true
+- name: "server | Stat the baked programs"
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  register: __lxc_gitlab_mirror_baked
+  loop:
+    - "{{ lxc_gitlab_mirror_gitlab_ctl }}"
+    - "{{ lxc_gitlab_mirror_sync_bin }}"
+    - /usr/bin/gh
+    - /usr/bin/git-lfs
+- name: "server | The baked programs are present"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_baked.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Missing from the image:
+      {{ __lxc_gitlab_mirror_baked.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      The template marker matched but the image is incomplete — rebuild and re-release it.
+    quiet: true
+- name: "server | The external URL is set and is https://"
+  ansible.builtin.assert:
+    that:
+      - lxc_gitlab_mirror_external_url is match('^https://[^/]+/?$')
+      - "'CHANGE-ME' not in lxc_gitlab_mirror_external_url"
+    fail_msg: >-
+      lxc_gitlab_mirror_external_url is '{{ lxc_gitlab_mirror_external_url }}'. Set it in
+      inventory/group_vars/all/gitlab_mirror.yml to the https:// URL people reach GitLab at
+      (for example https://gitlab-mirror.example.test), with no path.
+    quiet: true
+- name: "server | The root password and the GitHub token must have been provided"
+  ansible.builtin.assert:
+    that:
+      - lxc_gitlab_mirror_root_password | length >= 12
+      - lxc_gitlab_mirror_github_token | length > 0
+      - (lxc_gitlab_mirror_tls_cert | length > 0) == (lxc_gitlab_mirror_tls_key | length > 0)
+    fail_msg: >-
+      lxc_gitlab_mirror_root_password (12 characters or more) and lxc_gitlab_mirror_github_token
+      must be set, and lxc_gitlab_mirror_tls_cert and _key given together or not at all: pass the
+      vaulted inventory/secrets/gitlab-mirror.yml with -e (inventory/secrets/README.md shows it).
+    quiet: true
+  no_log: true
+- name: "server | Name the host, the API and the CA the sync service trusts"
+  ansible.builtin.set_fact:
+    __lxc_gitlab_mirror_host: "{{ lxc_gitlab_mirror_external_url | urlsplit('hostname') }}"
+    __lxc_gitlab_mirror_url: "{{ lxc_gitlab_mirror_external_url | regex_replace('/$', '') }}"
+    __lxc_gitlab_mirror_ca: >-
+      {{ (lxc_gitlab_mirror_config_dir ~ '/gitlab-ca.pem')
+         if (lxc_gitlab_mirror_tls_cert | length == 0 or lxc_gitlab_mirror_tls_ca | length > 0) else '' }}
+
+# --- The data volume ----------------------------------------------------------
+- name: "server | Check that the data path is a mount point"
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --mountpoint, "{{ lxc_gitlab_mirror_data_path }}"]
+  register: __lxc_gitlab_mirror_mount
+  changed_when: false
+  failed_when: false
+- name: "server | Refuse to put the repositories on the rootfs"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_mount.rc == 0 or not (lxc_gitlab_mirror_require_data_mount | bool)
+    fail_msg: >-
+      {{ lxc_gitlab_mirror_data_path }} is not a mount point. The repositories need their own
+      volume (lxc_gitlab_mirror_mounts, mp0); container creates it. Recreate the CT, or add the
+      mount point on the node, before configuring GitLab.
+    quiet: true
+- name: "server | The sync service's state directory"
+  ansible.builtin.file:
+    path: "{{ lxc_gitlab_mirror_state_dir }}"
+    state: directory
+    owner: "{{ lxc_gitlab_mirror_sync_user }}"
+    group: "{{ lxc_gitlab_mirror_sync_user }}"
+    mode: "0750"
+
+# --- Firewall and name ----------------------------------------------------------
+- name: "server | Open HTTPS in the in-guest firewall (to the allowed sources only)"
+  ansible.builtin.template:
+    src: nftables-allow.nft.j2
+    dest: /etc/nftables.d/10-gitlab-mirror.nft
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload nftables
+- name: "server | Resolve the external host to the loopback inside the guest"
+  # Outside Proxmox's managed block of /etc/hosts, which it leaves alone.
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.0\.1\s+{{ __lxc_gitlab_mirror_host | regex_escape }}(\s|$)'
+    line: "127.0.0.1 {{ __lxc_gitlab_mirror_host }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# --- TLS -------------------------------------------------------------------------
+- name: "server | GitLab's certificate directory"
+  ansible.builtin.file:
+    path: /etc/gitlab/ssl
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: "server | Install the provided certificate and key (secret: the key)"
+  ansible.builtin.copy:
+    content: "{{ item.content }}\n"
+    dest: "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.{{ item.ext }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { ext: crt, content: "{{ lxc_gitlab_mirror_tls_cert | trim }}", mode: "0644" }
+    - { ext: key, content: "{{ lxc_gitlab_mirror_tls_key | trim }}", mode: "0600" }
+  when: lxc_gitlab_mirror_tls_cert | length > 0
+  no_log: true
+  register: __lxc_gitlab_mirror_cert_given
+- name: "server | Generate a self-signed certificate for the host when none is provided"
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - ec
+      - -pkeyopt
+      - ec_paramgen_curve:prime256v1
+      - -nodes
+      - -days
+      - "{{ lxc_gitlab_mirror_tls_days }}"
+      - -subj
+      - "/CN={{ __lxc_gitlab_mirror_host }}"
+      - -addext
+      - "subjectAltName=DNS:{{ __lxc_gitlab_mirror_host }}"
+      - -keyout
+      - "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.key"
+      - -out
+      - "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.crt"
+    creates: "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.crt"
+  when: lxc_gitlab_mirror_tls_cert | length == 0
+  register: __lxc_gitlab_mirror_cert_made
+- name: "server | The key stays root-only"
+  ansible.builtin.file:
+    path: "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.key"
+    owner: root
+    group: root
+    mode: "0600"
+- name: "server | The CA the sync service and this role trust (the self-signed certificate, or the given CA)"
+  ansible.builtin.copy:
+    src: "{{ omit if lxc_gitlab_mirror_tls_ca | length > 0 else '/etc/gitlab/ssl/' ~ __lxc_gitlab_mirror_host ~ '.crt' }}"
+    content: "{{ (lxc_gitlab_mirror_tls_ca | trim ~ '\n') if lxc_gitlab_mirror_tls_ca | length > 0 else omit }}"
+    remote_src: "{{ lxc_gitlab_mirror_tls_ca | length == 0 }}"
+    dest: "{{ lxc_gitlab_mirror_config_dir }}/gitlab-ca.pem"
+    owner: root
+    group: root
+    mode: "0644"
+  when: __lxc_gitlab_mirror_ca | length > 0
+
+# --- GitLab ------------------------------------------------------------------------
+- name: "server | Write gitlab.rb"
+  ansible.builtin.template:
+    src: gitlab.rb.j2
+    dest: /etc/gitlab/gitlab.rb
+    owner: root
+    group: root
+    mode: "0600"
+  register: __lxc_gitlab_mirror_rb
+- name: "server | The supervisor's sandbox drop-in directory"
+  ansible.builtin.file:
+    path: /etc/systemd/system/gitlab-runsvdir.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: "server | Sandbox GitLab's supervisor as far as it allows"
+  ansible.builtin.template:
+    src: gitlab-runsvdir-hardening.conf.j2
+    dest: /etc/systemd/system/gitlab-runsvdir.service.d/10-get-sybers-lxc.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart GitLab's supervisor
+- name: "server | Read what the last reconfigure applied"
+  ansible.builtin.slurp:
+    src: "{{ lxc_gitlab_mirror_config_dir }}/reconfigured"
+  register: __lxc_gitlab_mirror_applied
+  failed_when: false
+- name: "server | Reconfigure GitLab when its configuration, certificate or version changed (secret: the first root password)"
+  ansible.builtin.command:
+    argv: ["{{ lxc_gitlab_mirror_gitlab_ctl }}", reconfigure]
+  environment:
+    GITLAB_ROOT_PASSWORD: "{{ lxc_gitlab_mirror_root_password }}"
+  when: >-
+    (__lxc_gitlab_mirror_applied.content | default('') | b64decode | trim) != __lxc_gitlab_mirror_stamp
+    or __lxc_gitlab_mirror_cert_made is changed or __lxc_gitlab_mirror_cert_given is changed
+  vars:
+    __lxc_gitlab_mirror_stamp: "{{ __lxc_gitlab_mirror_rb.checksum | default('') }} {{ lxc_gitlab_mirror_gitlab_version }}"
+  changed_when: true
+  no_log: true
+  register: __lxc_gitlab_mirror_reconfigure
+- name: "server | Record what was applied"
+  ansible.builtin.copy:
+    content: "{{ __lxc_gitlab_mirror_rb.checksum | default('') }} {{ lxc_gitlab_mirror_gitlab_version }}\n"
+    dest: "{{ lxc_gitlab_mirror_config_dir }}/reconfigured"
+    owner: root
+    group: root
+    mode: "0600"
+  when: __lxc_gitlab_mirror_reconfigure is not skipped
+# The reconfigure creates gitlab-runsvdir.service, so its sandbox takes effect
+# (a restart) only after it.
+- name: "server | Apply a changed sandbox before the readiness check"
+  ansible.builtin.meta: flush_handlers
+- name: "server | GitLab answers its readiness check"
+  ansible.builtin.uri:
+    url: "{{ __lxc_gitlab_mirror_url }}/-/readiness"
+    ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
+    status_code: [200]
+  register: __lxc_gitlab_mirror_ready
+  until: (__lxc_gitlab_mirror_ready.status | default(-1)) == 200
+  retries: 60
+  delay: 10
+  changed_when: false
+  check_mode: false
+
+# --- The bot, the group and the tokens -------------------------------------------
+- name: "server | The mirror group, its bot and the bot's token"
+  ansible.builtin.include_tasks: bot.yml
+- name: "server | Store the GitHub token (secret; root-only, handed to the unit as a credential)"
+  ansible.builtin.copy:
+    content: "{{ lxc_gitlab_mirror_github_token | trim }}\n"
+    dest: "{{ lxc_gitlab_mirror_config_dir }}/github-token"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# --- The sync service -------------------------------------------------------------
+- name: "server | Write the sync service's configuration (no secrets)"
+  ansible.builtin.copy:
+    content: "{{ __lxc_gitlab_mirror_sync_config | to_nice_json }}\n"
+    dest: "{{ lxc_gitlab_mirror_config_dir }}/config.json"
+    owner: root
+    group: "{{ lxc_gitlab_mirror_sync_user }}"
+    mode: "0640"
+  vars:
+    __lxc_gitlab_mirror_sync_config: >-
+      {{ {
+        'gitlab_url': __lxc_gitlab_mirror_url,
+        'gitlab_ca_file': __lxc_gitlab_mirror_ca,
+        'group': lxc_gitlab_mirror_group_path,
+        'state_dir': lxc_gitlab_mirror_state_dir,
+        'storage_path': lxc_gitlab_mirror_data_path,
+        'github_token_file': lxc_gitlab_mirror_config_dir ~ '/github-token',
+        'gitlab_token_file': lxc_gitlab_mirror_config_dir ~ '/gitlab-token',
+        'budget_gb': lxc_gitlab_mirror_budget_gb,
+        'max_repo_gb': lxc_gitlab_mirror_max_repo_gb,
+        'size_allow': lxc_gitlab_mirror_size_allow,
+        'include': lxc_gitlab_mirror_include,
+        'exclude': lxc_gitlab_mirror_exclude,
+        'release_include': lxc_gitlab_mirror_release_include,
+        'reference_hosts': lxc_gitlab_mirror_reference_hosts,
+        'concurrency': lxc_gitlab_mirror_concurrency,
+        'max_scan_file_kb': lxc_gitlab_mirror_max_scan_file_kb,
+        'max_manifest_kb': lxc_gitlab_mirror_max_manifest_kb,
+        'fsck_period_weeks': lxc_gitlab_mirror_fsck_period_weeks,
+        'free_reserve_percent': lxc_gitlab_mirror_free_reserve_percent,
+        'failing_after_runs': lxc_gitlab_mirror_failing_after_runs,
+        'attempts': lxc_gitlab_mirror_attempts,
+        'notify_failure_ratio': lxc_gitlab_mirror_notify_failure_ratio,
+        'notify_webhook': lxc_gitlab_mirror_notify_webhook,
+        'token_warn_days': lxc_gitlab_mirror_token_warn_days,
+        'keep_work_clones': lxc_gitlab_mirror_keep_work_clones | bool,
+        'skip_recent_hours': lxc_gitlab_mirror_skip_recent_hours,
+        'lfs': lxc_gitlab_mirror_lfs | bool,
+        'deps_dev_url': lxc_gitlab_mirror_deps_dev_url,
+        'deps_cache_days': lxc_gitlab_mirror_deps_cache_days,
+      } | combine(lxc_gitlab_mirror_extra_config, recursive=true) }}
+- name: "server | The timer's drop-in directory"
+  ansible.builtin.file:
+    path: /etc/systemd/system/gitlab-mirror-sync.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: "server | Set the weekly schedule"
+  ansible.builtin.template:
+    src: schedule.conf.j2
+    dest: /etc/systemd/system/gitlab-mirror-sync.timer.d/schedule.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the sync timer
+- name: "server | Enable and start the weekly timer"
+  ansible.builtin.systemd_service:
+    name: gitlab-mirror-sync.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+- name: "server | Apply any pending reload before verifying"
+  ansible.builtin.meta: flush_handlers
+- name: "server | Verify GitLab, the bot's token, the GitHub token and the schedule"
+  ansible.builtin.include_tasks: verify.yml

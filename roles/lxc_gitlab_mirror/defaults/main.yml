@@ -1,0 +1,209 @@
+---
+# --- Placement of the GitLab mirror LXC (per site; see README) -------------
+# Handed to lxc_guest by container.yml / remove.yml. The node defaults to the
+# collection variable the inventory defines (standards §4d).
+lxc_gitlab_mirror_node: "{{ lxc_node }}"
+# The CT id: required, no safe default. lxc_guest refuses 0; the inventory
+# (group_vars/all/gitlab_mirror.yml) or -e sets it.
+lxc_gitlab_mirror_vmid: 0
+lxc_gitlab_mirror_hostname: gitlab-mirror
+# This repository's release of the gitlab-mirror template (templates/
+# gitlab-mirror/template.yml sets the same X.Y.Z for the bake): it names the
+# artifact, the release tag and the template marker, and server refuses a
+# guest baked at another. Raised with every change to the image.
+lxc_gitlab_mirror_template_version: "0.1.0"
+lxc_gitlab_mirror_template_name: "gitlab-mirror"
+lxc_gitlab_mirror_template_file: >-
+  debian-13-gitlab-mirror_{{ lxc_gitlab_mirror_template_version }}_{{ lxc_gitlab_mirror_arch }}.tar.zst
+# The OCI import's file in the template cache, named per release: lxc_guest
+# pulls the image only when this file is absent.
+lxc_gitlab_mirror_template: "local:vztmpl/{{ lxc_gitlab_mirror_template_name }}_{{ lxc_gitlab_mirror_template_version }}.tar"
+lxc_gitlab_mirror_template_registry_base: "{{ lxc_template_registry_base | default('ghcr.io/get-sybers/lxc') }}"
+lxc_gitlab_mirror_template_image: >-
+  {{ lxc_gitlab_mirror_template_registry_base }}/{{ lxc_gitlab_mirror_template_name }}:v{{ lxc_gitlab_mirror_template_version }}
+lxc_gitlab_mirror_template_url: >-
+  {{ lxc_template_release_base }}/gitlab-mirror/v{{ lxc_gitlab_mirror_template_version }}/{{ lxc_gitlab_mirror_template_file }}
+lxc_gitlab_mirror_template_checksum: ""
+lxc_gitlab_mirror_storage: "{{ lxc_storage }}"
+# GitLab's application and its PostgreSQL database live on the rootfs (40 GB
+# for the application plus 5 to 12 GB for the database); the repositories do
+# not — they live on the data volume below.
+lxc_gitlab_mirror_rootfs_gb: 64
+# GitLab's single-node baseline is 8 vCPU / 16 GB and it runs in 8 GB; for one
+# user with the bundled monitoring off, 4 vCPU and 8 GB is the starting point.
+lxc_gitlab_mirror_cores: 4
+lxc_gitlab_mirror_memory_mb: 8192
+# Full Proxmox net0 string. A fixed address suits a service others clone from:
+# e.g. "name=eth0,bridge=vmbr0,ip=192.0.2.180/24,gw=192.0.2.1".
+lxc_gitlab_mirror_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
+lxc_gitlab_mirror_nameserver: ""
+# Debian 13's systemd 257 needs nested namespaces; the CT stays unprivileged.
+lxc_gitlab_mirror_features: ["nesting=1"]
+lxc_gitlab_mirror_onboot: true
+lxc_gitlab_mirror_pool: ""
+lxc_gitlab_mirror_group: gitlab_mirror
+
+# --- The repository storage: its own volume, on storage that can grow -------
+# Every repository, LFS object and release file, and the sync service's state,
+# live under lxc_gitlab_mirror_data_path on a separate Proxmox mount point
+# (mp0). Put it on local SSD or a local ZFS pool (GitLab advises against NFS);
+# backup=1 keeps it in vzdump backups. The size is the storage budget's
+# ceiling: the estimate for the full pool is about 3 TB, within 1 to 14 TB, so
+# start near 4 TB and grow the volume (pct resize) after the first dry run.
+lxc_gitlab_mirror_data_storage: "{{ lxc_storage }}"
+lxc_gitlab_mirror_data_gb: 4096
+lxc_gitlab_mirror_data_path: /srv/gitlab-mirror
+lxc_gitlab_mirror_data_backup: true
+lxc_gitlab_mirror_mounts:
+  mp0: >-
+    {{ lxc_gitlab_mirror_data_storage }}:{{ lxc_gitlab_mirror_data_gb }},mp={{ lxc_gitlab_mirror_data_path
+    }},backup={{ '1' if lxc_gitlab_mirror_data_backup | bool else '0' }}
+# server refuses to configure GitLab while the data path is not a mount point,
+# so a mistyped volume can never put terabytes on the rootfs.
+lxc_gitlab_mirror_require_data_mount: true
+
+# --- GitLab Community Edition (baked) ----------------------------------------
+# The version names the template's marker (service=); raise it with
+# lxc_template_version in templates/gitlab-mirror/template.yml. GitLab is
+# upgraded only this way, on purpose, after a container snapshot.
+lxc_gitlab_mirror_gitlab_version: "19.7.0"
+lxc_gitlab_mirror_gitlab_package_version: "{{ lxc_gitlab_mirror_gitlab_version }}-ce.0"
+lxc_gitlab_mirror_arch: amd64
+# GitLab's package repository, added signed-by its key; the bake refuses a key
+# whose fingerprint is not this one (GitLab's "package repository signing key",
+# as its package-signatures page publishes it).
+lxc_gitlab_mirror_apt_key_url: https://packages.gitlab.com/gpgkey/gpg.key
+lxc_gitlab_mirror_apt_key_fingerprint: "F6403F6544A38863DAA0B6E03F01618A51312F3F"
+lxc_gitlab_mirror_apt_uri: https://packages.gitlab.com/gitlab/gitlab-ce/debian/trixie
+lxc_gitlab_mirror_apt_suite: trixie
+lxc_gitlab_mirror_apt_components: main
+# What the image carries beside GitLab: gh for every GitHub call, git and
+# git-lfs for the mirror itself, python3 for the sync service (standard library
+# only), openssl for the self-signed certificate, and the tools the apt key
+# check needs. All from Debian.
+lxc_gitlab_mirror_bake_packages:
+  - ca-certificates
+  - curl
+  - gpg
+  - git
+  - git-lfs
+  - gh
+  - python3
+  - openssl
+  - perl
+  - sqlite3
+lxc_gitlab_mirror_stage_dir: /var/tmp/gitlab-mirror-bake
+# gitlab-ce's package depends on openssh-server, which the hardened baseline
+# purges and refuses. A local, empty package that provides openssh-server
+# satisfies that dependency without an SSH daemon: git is served over HTTPS
+# only, and gitlab-sshd stays off (premise rule 2).
+lxc_gitlab_mirror_nosshd_package: get-sybers-lxc-no-sshd
+
+# --- Service layout inside the CT ----------------------------------------------
+lxc_gitlab_mirror_sync_user: gitlab-mirror
+lxc_gitlab_mirror_config_dir: /etc/gitlab-mirror
+lxc_gitlab_mirror_sync_lib: /usr/local/lib/gitlab-mirror
+lxc_gitlab_mirror_sync_bin: /usr/local/sbin/gitlab-mirror-sync
+lxc_gitlab_mirror_state_dir: "{{ lxc_gitlab_mirror_data_path }}/sync"
+lxc_gitlab_mirror_gitlab_ctl: /opt/gitlab/bin/gitlab-ctl
+# The markers server asserts before configuring anything.
+lxc_gitlab_mirror_baseline_marker: "{{ lxc_baseline_marker_path }}"
+lxc_gitlab_mirror_template_marker: "{{ lxc_template_marker_path }}"
+
+# --- GitLab (server) -------------------------------------------------------------
+# The URL people and the sync service reach GitLab at, https:// (required). Its
+# host must resolve on the LAN to the CT's address; inside the CT it resolves
+# to the loopback (server adds the /etc/hosts line).
+lxc_gitlab_mirror_external_url: ""
+# The certificate. Empty: server generates a self-signed one for the host (10
+# years) and the sync service trusts exactly it. A real one comes from the
+# vaulted secrets file (lxc_gitlab_mirror_tls_cert / _key, PEM).
+lxc_gitlab_mirror_tls_cert: ""
+lxc_gitlab_mirror_tls_key: ""
+# The CA that issued a provided certificate, when it is not in Debian's trust
+# store (PEM); empty trusts the system store for a provided certificate.
+lxc_gitlab_mirror_tls_ca: ""
+lxc_gitlab_mirror_tls_days: 3650
+# Inbound HTTPS only (the port external_url names, 443 by default), and only
+# from these sources (CIDRs, IPv4 or IPv6). Empty opens the port to any source;
+# set the LAN's prefix to keep it LAN-only.
+lxc_gitlab_mirror_port: "{{ (lxc_gitlab_mirror_external_url | urlsplit('port')) or 443 }}"
+lxc_gitlab_mirror_allowed_sources: []
+lxc_gitlab_mirror_firewall_allow:
+  - { proto: tcp, port: "{{ lxc_gitlab_mirror_port }}", comment: "GitLab HTTPS" }
+# Sized for one user on 8 GB: two Puma workers, a smaller Sidekiq, no bundled
+# Prometheus stack.
+lxc_gitlab_mirror_puma_workers: 2
+lxc_gitlab_mirror_sidekiq_concurrency: 10
+lxc_gitlab_mirror_time_zone: UTC
+# Further gitlab.rb lines, appended verbatim (Ruby). Never a secret here.
+lxc_gitlab_mirror_gitlab_rb_extra: ""
+# The group every mirror project lives under, and the bot that writes it.
+lxc_gitlab_mirror_group_path: mirror
+lxc_gitlab_mirror_bot_username: mirror-bot
+# Days the bot's token lives (GitLab's ceiling is 365); server issues a new one
+# when the current one has fewer than lxc_gitlab_mirror_bot_token_renew_days.
+lxc_gitlab_mirror_bot_token_days: 364
+lxc_gitlab_mirror_bot_token_renew_days: 30
+
+# --- The sync service (W1-W4, ST1-ST6, R1-R5) -------------------------------------
+# systemd OnCalendar for the weekly run; a run missed while the host was off
+# starts at the next boot (Persistent=true).
+lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
+# The storage budget in GB. 0, the default: no budget — the mirror grows until
+# the free-space reserve below is reached. A number caps it: past it, new
+# repositories are skipped and reported, existing ones keep updating.
+lxc_gitlab_mirror_budget_gb: 0
+# Free space kept for git repacking: no new repository is added below it, and a
+# run stops before free space falls under half of it.
+lxc_gitlab_mirror_free_reserve_percent: 15
+# One repository larger than this is skipped (and reported) unless it matches
+# lxc_gitlab_mirror_size_allow.
+lxc_gitlab_mirror_max_repo_gb: 20
+lxc_gitlab_mirror_size_allow: []
+# Overrides of the computed pool: host/owner/name, shell-style globs allowed
+# (github.com/some-org/*). include is mirrored whatever its tier, size or the
+# budget; exclude is never mirrored. release_include also copies release files.
+lxc_gitlab_mirror_include: []
+lxc_gitlab_mirror_exclude: []
+lxc_gitlab_mirror_release_include: []
+# Hosts references are followed to; empty follows every public HTTPS git host.
+lxc_gitlab_mirror_reference_hosts: []
+# Clones and fetches at once. GitHub publishes no limit for git traffic, so
+# this stays low.
+lxc_gitlab_mirror_concurrency: 2
+lxc_gitlab_mirror_max_scan_file_kb: 1024
+lxc_gitlab_mirror_max_manifest_kb: 16384
+# Every repository is fsck'd once in this many weeks.
+lxc_gitlab_mirror_fsck_period_weeks: 4
+lxc_gitlab_mirror_failing_after_runs: 2
+lxc_gitlab_mirror_attempts: 3
+# A failed run, an integrity error, an expiring token or a failure ratio above
+# this opens an issue in mirror/reports (GitLab mails the group's members) and,
+# when set, POSTs to the webhook.
+lxc_gitlab_mirror_notify_failure_ratio: 0.05
+lxc_gitlab_mirror_notify_webhook: ""
+lxc_gitlab_mirror_token_warn_days: 14
+# Keep each repository's working clone between runs: saves the weekly local
+# re-read from GitLab at the cost of a second copy of every repository.
+lxc_gitlab_mirror_keep_work_clones: false
+# A run started again after an interruption skips what was fetched this
+# recently, so it resumes rather than starting over (shorter than a week).
+lxc_gitlab_mirror_skip_recent_hours: 72
+lxc_gitlab_mirror_lfs: true
+lxc_gitlab_mirror_deps_dev_url: https://api.deps.dev/v3
+lxc_gitlab_mirror_deps_cache_days: 30
+# Further config.json keys, merged over the ones this role writes.
+lxc_gitlab_mirror_extra_config: {}
+# What the sync entry point (playbooks/sync-gitlab-mirror.yml) starts: run,
+# dry-run or repo (with lxc_gitlab_mirror_sync_repo: host/owner/name).
+lxc_gitlab_mirror_sync_action: dry-run
+lxc_gitlab_mirror_sync_repo: ""
+
+# --- Secrets: the vaulted inventory/secrets/gitlab-mirror.yml, passed with -e ----
+# server refuses to run while either is empty. The root password is GitLab's
+# initial administrator password (set once; managed in GitLab afterwards). The
+# GitHub token is read-only and reads your repositories, stars and follows
+# (doc/howto/deploy-gitlab-mirror.md says how to issue it).
+lxc_gitlab_mirror_root_password: ""
+lxc_gitlab_mirror_github_token: ""

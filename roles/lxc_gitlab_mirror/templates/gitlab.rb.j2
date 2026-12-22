@@ -1,0 +1,64 @@
+# {{ ansible_managed }}
+# GitLab Community Edition, single node, one user, LAN only. Written by
+# get_sybers.lxc.lxc_gitlab_mirror (server); `gitlab-ctl reconfigure` applies it.
+# Edits here are overwritten: change the role's inputs instead
+# (lxc_gitlab_mirror_gitlab_rb_extra for anything this file does not set).
+
+external_url '{{ lxc_gitlab_mirror_external_url }}'
+gitlab_rails['time_zone'] = '{{ lxc_gitlab_mirror_time_zone }}'
+
+# An unprivileged container cannot set kernel parameters; GitLab's package would
+# try to and fail.
+package['modify_kernel_parameters'] = false
+
+# TLS: the certificate server placed under /etc/gitlab/ssl; no Let's Encrypt
+# (the host is not reachable from the internet).
+letsencrypt['enable'] = false
+nginx['ssl_certificate'] = '/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.crt'
+nginx['ssl_certificate_key'] = '/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.key'
+nginx['redirect_http_to_https'] = false
+# Pushes of whole repositories are large; nginx must not cap them.
+nginx['client_max_body_size'] = 0
+
+# Git over HTTPS only. The guest carries no SSH daemon (the hardened premise),
+# and GitLab's own SSH server stays off.
+gitlab_sshd['enable'] = false
+
+# The repositories, LFS objects, release files and backups live on the data
+# volume, not the rootfs.
+gitaly['configuration'] = {
+  storage: [
+    {
+      name: 'default',
+      path: '{{ lxc_gitlab_mirror_data_path }}/repositories',
+    },
+  ],
+}
+gitlab_rails['lfs_enabled'] = true
+gitlab_rails['lfs_storage_path'] = '{{ lxc_gitlab_mirror_data_path }}/lfs-objects'
+gitlab_rails['packages_enabled'] = true
+gitlab_rails['packages_storage_path'] = '{{ lxc_gitlab_mirror_data_path }}/packages'
+gitlab_rails['uploads_directory'] = '{{ lxc_gitlab_mirror_data_path }}/uploads'
+gitlab_rails['backup_path'] = '{{ lxc_gitlab_mirror_data_path }}/backups'
+
+# One user on 8 GB: fewer workers, no bundled monitoring stack, nothing that
+# is not needed to browse, search and clone.
+puma['worker_processes'] = {{ lxc_gitlab_mirror_puma_workers }}
+sidekiq['concurrency'] = {{ lxc_gitlab_mirror_sidekiq_concurrency }}
+prometheus_monitoring['enable'] = false
+gitlab_kas['enable'] = false
+registry['enable'] = false
+gitlab_pages['enable'] = false
+gitlab_rails['gitlab_default_projects_features_builds'] = false
+gitlab_rails['gitlab_default_projects_features_container_registry'] = false
+gitlab_rails['incoming_email_enabled'] = false
+gitlab_rails['usage_ping_enabled'] = false
+# The administrator's password is written once, on the first reconfigure, from
+# the environment; GitLab must not also keep it in a file.
+gitlab_rails['store_initial_root_password'] = false
+gitlab_rails['display_initial_root_password'] = false
+{% if lxc_gitlab_mirror_gitlab_rb_extra | length > 0 %}
+
+# --- lxc_gitlab_mirror_gitlab_rb_extra ---
+{{ lxc_gitlab_mirror_gitlab_rb_extra }}
+{% endif %}

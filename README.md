@@ -46,6 +46,7 @@ This collection's own runtime dependencies are pinned in
 | `lxc_distrobuilder` | build | `bake` builds the pinned distrobuilder release from the Go module (checksum-database verified) into the template beside `debootstrap`, the archive keys and the compressors; `container`/`connect`/`remove` hand the placement to `lxc_guest`; `server` asserts the markers and places the image definitions; `build` runs `distrobuilder build-lxc` on one definition and pulls the tarballs onto the node. |
 | `lxc_velociraptor` | build | `bake` unpacks the official Velociraptor release binary (verified against its pinned checksum) and puts it, the service user and the unit into the template; `container` hands the placement and the released template to `lxc_guest`; `server` opens the GUI and frontend ports in the in-guest firewall, generates the self-signed configuration, creates the administrator and starts the unit, refusing a guest without the baseline and template markers. |
 | `lxc_ghost9` | build | `bake` builds the GHOSTS server (CERT/SEI NPC/user simulation) from pinned source and installs it as native systemd services (PostgreSQL, the .NET API, the Angular UI on nginx, n8n, Grafana — no Docker); `container` hands the placement and the released template to `lxc_guest`; `server` creates the Postgres role/db, writes the site config, starts all five services, provisions n8n and verifies, refusing a guest without the baseline and template markers. |
+| `lxc_gitlab_mirror` | build | `bake` puts GitLab CE (from GitLab's repository, signed-by its pinned key; a local package stands in for its `openssh-server` dependency so no SSH daemon is installed), `gh`, `git-lfs` and the `gitlab-mirror-sync` service into the template; `container` hands the placement, with the repository volume as mount point `mp0`, to `lxc_guest`; `server` writes `gitlab.rb`, reconfigures, creates the `mirror` group and its bot through GitLab's API, stores the tokens and arms the weekly sync, refusing a guest without the baseline and template markers; `sync` starts a dry run, a run or one repository by hand. The service mirrors what a GitHub account owns and stars, what the accounts it follows star, and every repository those name, to the end ([reference](doc/reference/gitlab-mirror-sync.md)). |
 | `lxc_ghost9_range` | range | `container`, `baseline`, `server` and `remove` place `lxc_ghost9`'s entry points on one Ludus range's VNet (`r<N>`, the VLAN tag, `10.<N>.<vlan>.<octet>/24`, the bridge's MTU) after the range checks `lxc_guest` does not make and before a placement postcheck through the PVE API; every input is a role default (`lxc_ghost9_range_*`). |
 
 Each role ships `meta/argument_specs.yml` (typed, described inputs), `defaults/main.yml`, a `README.md` stating its contract, and Molecule
@@ -62,6 +63,7 @@ One directory per template under [`templates/`](templates/README.md):
 | [`semaphore`](templates/semaphore/README.md) | `semaphore/v<template release>` | Debian 13, the `semaphore` package and unit, `git`/`openssh-client`/`sshpass`/`rsync`/`ansible-core`, the `semaphore` user, the baseline (no `sshd`) |
 | [`distrobuilder`](templates/distrobuilder/README.md) | `distrobuilder/v<template release>` | Debian 13, `distrobuilder` built from the Go module, `debootstrap` + the Debian/Ubuntu keys, `gpg`/`dirmngr`, `rsync`, the compressors, the baseline (no `sshd`) |
 | [`velociraptor`](templates/velociraptor/README.md) | `velociraptor/v<template release>` | Debian 13, the `velociraptor` binary and `systemd` unit, the `velociraptor` user, the baseline (no `sshd`) |
+| [`gitlab-mirror`](templates/gitlab-mirror/README.md) | `gitlab-mirror/v<template release>` | Debian 13, `gitlab-ce` (installed, not configured), `gh`, `git`/`git-lfs`, the `gitlab-mirror-sync` program, its user, units and weekly timer, the baseline (no `sshd`) |
 | [`ghost9`](templates/ghost9/README.md) | `ghost9/v<template release>` | Debian 13, the GHOSTS stack (PostgreSQL, the .NET API, the Angular UI on nginx, n8n, Grafana) built from source as native `systemd` services, the baseline (no `sshd`) |
 
 [`playbooks/bake-template.yml`](playbooks/bake-template.yml) bakes a manifest into an artifact; [`.github/workflows/templates.yml`](.github/workflows/templates.yml)
@@ -80,6 +82,8 @@ On the node, `lxc_guest` pulls the image into the cache with Proxmox's OCI suppo
 | [`deploy-velociraptor.yml`](playbooks/deploy-velociraptor.yml) | the node (`localhost`) | `lxc_preflight` → ensure the CT → `lxc_guest` baseline inside it → open the firewall, generate the configuration, create the administrator, start and verify Velociraptor; `--tags destroy -e lxc_guest_confirm_destroy=true` tears it down. |
 | [`deploy-ghost9.yml`](playbooks/deploy-ghost9.yml) | the node (`localhost`) | `lxc_preflight` → ensure the CT → `lxc_guest` baseline inside it → create the Postgres role/db, write the site config, start all five GHOSTS services, provision n8n and verify; `--tags destroy -e lxc_guest_confirm_destroy=true` tears it down. |
 | [`deploy_ghost9_range.yml`](playbooks/deploy_ghost9_range.yml) | the node that hosts the Ludus server (`localhost`) | `lxc_ghost9_range` `container` → `baseline` inside the CT → `server`: the same stack as `deploy-ghost9.yml`, placed on one Ludus range's VNet; a consumer runs it by name with every `lxc_ghost9_range_*` input in one vars file (`ansible-playbook get_sybers.lxc.deploy_ghost9_range -e @<vars file>`); `-t destroy -e lxc_guest_confirm_destroy=true` tears it down. |
+| [`deploy-gitlab-mirror.yml`](playbooks/deploy-gitlab-mirror.yml) | the node (`localhost`) | `lxc_preflight` → ensure the CT and its repository volume → `lxc_guest` baseline inside it → certificate, `gitlab.rb`, reconfigure, the `mirror` group, its bot and both tokens, the weekly sync, verify; `--tags destroy -e lxc_guest_confirm_destroy=true` tears it down, the volume with it. |
+| [`sync-gitlab-mirror.yml`](playbooks/sync-gitlab-mirror.yml) | the node (`localhost`) | `lxc_preflight` → reach the running CT → start a dry run (the default), a full run (`-e lxc_gitlab_mirror_sync_action=run`) or one repository (`=repo`) through its unit. |
 | [`build-distrobuilder-image.yml`](playbooks/build-distrobuilder-image.yml) | the node (`localhost`) | `lxc_preflight` → reach the running CT → `distrobuilder build-lxc` on one definition inside it, `SHA256SUMS`, pull the tarballs onto the node. |
 | [`reflect-onepassword-credentials.yml`](playbooks/reflect-onepassword-credentials.yml) | anywhere that reaches the Connect API | Read the vaulted [`inventory/secrets/onepassword.yml`](inventory/secrets/onepassword.yml.example) and upsert each credential; idempotent. |
 | [`bake-template.yml`](playbooks/bake-template.yml) | a build host, as root (the Templates workflow) | Bake `templates/<name>/template.yml` into a sealed `.tar.zst` + `.sha256`; never touches a node. |
@@ -97,7 +101,7 @@ the Proxmox node as root (`pct` is node-local); PVE API auth comes from the `PRO
 ### Documentation
 
 [`doc/index.md`](doc/index.md) is the entry point: [how-to guides](doc/howto/index.md) (deploy 1Password Connect, Semaphore UI, distrobuilder,
-Velociraptor or GHOSTS, build and release a template, add a service) and [reference](doc/reference/index.md) (the hardened-LXC premise and what enforces each rule, the template
+Velociraptor, GHOSTS or the GitLab mirror, build and release a template, add a service) and [reference](doc/reference/index.md) (the hardened-LXC premise and what enforces each rule, the template
 manifest, the roles).
 
 ## Repository layout
@@ -106,8 +110,8 @@ manifest, the roles).
 .
 ├── doc/                  # documentation: index.md, howto/, reference/
 ├── templates/            # one directory per LXC template: the manifest and its README
-├── roles/                # lxc_preflight, lxc_guest, lxc_onepassword_connect, lxc_onepassword_item, lxc_semaphore, lxc_distrobuilder, lxc_ghost9_range, lxc_velociraptor, lxc_ghost9
-├── playbooks/            # preflight, deploy-*, build-*, reflect-*, bake-template
+├── roles/                # lxc_preflight, lxc_guest, lxc_onepassword_connect, lxc_onepassword_item, lxc_semaphore, lxc_distrobuilder, lxc_ghost9_range, lxc_velociraptor, lxc_ghost9, lxc_gitlab_mirror
+├── playbooks/            # preflight, deploy-*, build-*, sync-*, reflect-*, bake-template
 ├── inventory/            # the single config home (hosts, group_vars, secrets examples)
 ├── extensions/molecule/  # the test scenarios and their Debian substrate
 ├── scripts/              # check_lxc_boundary, check_pins, upgrade_pins, molecule_lanes, base_template_checksum

@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# The weekly run. The day and time are set by the role's server entry point in
+# gitlab-mirror-sync.timer.d/schedule.conf; a run missed while the host was off
+# starts at the next boot.
+[Unit]
+Description=Weekly GitLab mirror sync
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=15min
+Unit=gitlab-mirror-sync@run.service
+
+[Install]
+WantedBy=timers.target

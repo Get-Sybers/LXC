@@ -1,0 +1,37 @@
+---
+# Inside the guest. Starts one sync action by hand (W4) through its unit, so it
+# runs as the service user with its credentials and takes the run lock:
+#   run      the full weekly run, started now; returns at once (journalctl -u 'gitlab-mirror-sync@*' follows it)
+#   dry-run  lists what a run would mirror and its size; waits and prints the list
+#   repo     mirrors one repository (lxc_gitlab_mirror_sync_repo: host/owner/name) and what it names; returns at once
+- name: "sync | The action is one the service knows"
+  ansible.builtin.assert:
+    that:
+      - lxc_gitlab_mirror_sync_action in ['run', 'dry-run', 'repo']
+      - lxc_gitlab_mirror_sync_action != 'repo' or (lxc_gitlab_mirror_sync_repo | default('')) is match('^[^/\s]+/[^/\s]+/[^/\s]+$')
+    fail_msg: >-
+      lxc_gitlab_mirror_sync_action must be run, dry-run or repo, and repo needs
+      lxc_gitlab_mirror_sync_repo=host/owner/name (e.g. github.com/owner/name).
+    quiet: true
+- name: "sync | Name the unit instance"
+  ansible.builtin.command:
+    argv:
+      - systemd-escape
+      - --template=gitlab-mirror-sync@.service
+      - "{{ 'repo=' ~ lxc_gitlab_mirror_sync_repo if lxc_gitlab_mirror_sync_action == 'repo' else lxc_gitlab_mirror_sync_action }}"
+  register: __lxc_gitlab_mirror_unit
+  changed_when: false
+- name: "sync | Start it"
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', 'start'] + ([] if lxc_gitlab_mirror_sync_action == 'dry-run' else ['--no-block'])
+              + [__lxc_gitlab_mirror_unit.stdout | trim] }}"
+  changed_when: true
+- name: "sync | Read the dry run's list"
+  ansible.builtin.slurp:
+    src: "{{ lxc_gitlab_mirror_state_dir }}/dry-run.md"
+  register: __lxc_gitlab_mirror_dry
+  when: lxc_gitlab_mirror_sync_action == 'dry-run'
+- name: "sync | Show it"
+  ansible.builtin.debug:
+    msg: "{{ (__lxc_gitlab_mirror_dry.content | b64decode).splitlines() }}"
+  when: lxc_gitlab_mirror_sync_action == 'dry-run'

@@ -1,0 +1,38 @@
+---
+# GitLab mirror LXC placement (deploy-gitlab-mirror.yml). GitLab's
+# administrator password and the GitHub token are NOT here — they live in the
+# vaulted inventory/secrets/gitlab-mirror.yml passed with -e
+# (doc/howto/deploy-gitlab-mirror.md). Copied into place by `make config`; the
+# copy is untracked.
+lxc_gitlab_mirror_node: "{{ lxc_node }}"
+# A free CT id, cluster-wide (`pvesh get /cluster/resources --type vm` lists
+# the taken ones). A run-time input: -e lxc_gitlab_mirror_vmid=<id> on the
+# deploy play overrides this; set it here to make an id this site's default.
+# 0 is refused.
+lxc_gitlab_mirror_vmid: 0
+# The guest's net0. A fixed address suits a server others clone from:
+# "name=eth0,bridge={{ lxc_bridge }},ip=192.0.2.180/24,gw=192.0.2.1".
+lxc_gitlab_mirror_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
+# The https:// URL people and build hosts reach GitLab at. CHANGE-ME to a DNS
+# name your LAN resolves to the CT's address (e.g. https://gitlab-mirror.example.test).
+lxc_gitlab_mirror_external_url: "CHANGE-ME"
+# Who may reach HTTPS: your LAN's prefix keeps the mirror LAN-only. Empty
+# allows any source. CHANGE-ME, e.g. ["192.0.2.0/24"].
+lxc_gitlab_mirror_allowed_sources: []
+# The repository volume (mp0): local SSD or a local ZFS pool, never NFS. The
+# estimate for the full pool is about 3 TB (1 to 14 TB); start at 4 TB, run a
+# dry run, then grow the volume (pct resize) to match. There is no budget: the
+# volume is the limit, less the free space kept for repacking.
+lxc_gitlab_mirror_data_storage: "{{ lxc_storage }}"
+lxc_gitlab_mirror_data_gb: 4096
+lxc_gitlab_mirror_budget_gb: 0
+# When the weekly run starts (systemd OnCalendar).
+lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
+# Overrides of the computed pool: host/owner/name, globs allowed.
+lxc_gitlab_mirror_include: []
+lxc_gitlab_mirror_exclude: []
+lxc_gitlab_mirror_release_include: []
+# Created from the GHCR OCI image ghcr.io/get-sybers/lxc/gitlab-mirror, pulled by
+# the play with Proxmox's OCI support. Make the package public (or log the node
+# in: skopeo login ghcr.io). Pin an exact image with
+# lxc_gitlab_mirror_template_image: <ref>@sha256:<digest>.

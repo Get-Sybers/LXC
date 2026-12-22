@@ -1,0 +1,18 @@
+---
+added:
+  - >-
+    New ``lxc_gitlab_mirror`` role, ``gitlab-mirror`` template and the
+    ``deploy-gitlab-mirror.yml`` and ``sync-gitlab-mirror.yml`` plays: a GitLab
+    Community Edition mirror, in a hardened unprivileged LXC, of every
+    repository a GitHub account owns or stars, every repository the accounts it
+    follows star, and every repository any of those names in code or
+    documentation, followed to the end. Each is a private project with full
+    history, fetched weekly by the sandboxed ``gitlab-mirror-sync`` service,
+    which uses the ``gh`` CLI for every GitHub call, never prunes (overwritten
+    tips are kept as ``mirror-backup/`` tags), resolves package names through
+    deps.dev, honours a storage budget in priority order and reports to
+    ``mirror/reports``. ``gitlab-ce``'s ``openssh-server`` dependency is met by
+    a local empty package, so the guest still carries no SSH daemon.
+  - >-
+    ``lxc_guest`` — ``lxc_guest_mounts`` adds Proxmox mount points (``mpN``) to
+    a container, for data that outgrows the rootfs.

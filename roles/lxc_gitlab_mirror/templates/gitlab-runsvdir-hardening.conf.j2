@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# The sandbox GitLab's supervisor tolerates (premise rule 11, as far as it can
+# go here). runsvdir starts every GitLab service as root and each drops to its
+# own user (git, gitlab-psql, gitlab-www, ...), and nginx binds the HTTPS port
+# as root, so the unit keeps its capabilities and cannot run with a read-only
+# root; what it never needs is taken away.
+[Service]
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
