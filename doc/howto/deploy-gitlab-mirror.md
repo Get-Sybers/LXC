@@ -44,9 +44,8 @@ On GitHub: **Settings → Developer settings → Personal access tokens → Fine
 - **Expiration:** your choice. The weekly report warns `lxc_gitlab_mirror_token_warn_days` (14) days before it expires, and a rejected
   token fails the run with an issue in `mirror/reports`.
 
-A fine-grained token reads the private repositories of one owner. Public repositories of the organisations you administer are mirrored
-either way. Their *private* repositories need a token whose resource owner is that organisation. Until then they are listed as failing
-in the report.
+The mirror uses this one token and no other. A fine-grained token reads the private repositories of one owner, your account, so the
+public repositories of the organisations you administer are mirrored and their private ones are listed as failing in the report.
 
 ## Step 2 — Fill in the vaulted secrets file
 
@@ -89,8 +88,8 @@ reports. It clones nothing and writes nothing to GitLab:
 ansible-playbook playbooks/sync-gitlab-mirror.yml
 ```
 
-Set `lxc_gitlab_mirror_budget_gb` and the volume size from what it reports. The volume is grown on the node with
-`pct resize <vmid> mp0 +1T`. Then start the first run now rather than waiting for the schedule:
+Size the volume from what it reports: there is no budget by default, so the volume, less the 15% kept free for repacking,
+is the limit. It is grown on the node with `pct resize <vmid> mp0 +1T`; set `lxc_gitlab_mirror_budget_gb` only to cap it lower. Then start the first run now rather than waiting for the schedule:
 
 ```bash
 ansible-playbook playbooks/sync-gitlab-mirror.yml -e lxc_gitlab_mirror_sync_action=run

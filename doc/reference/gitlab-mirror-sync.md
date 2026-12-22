@@ -81,7 +81,7 @@ name, beside one line per host for all the rest (M5).
 
 ## Storage
 
-The budget (`budget_gb`) and the free-space reserve (`free_reserve_percent`, room for repacking) stop **new** repositories. Existing ones
+The budget (`budget_gb`, `0` by default: none) and the free-space reserve (`free_reserve_percent`, room for repacking) stop **new** repositories. Existing ones
 keep updating, and each skipped repository is reported (ST2, ST6). A run stops before free space falls under half the reserve. One
 repository over `max_repo_gb` is skipped unless it matches `size_allow` (ST4). A new repository's size is the one GitHub reports
 before the clone, or the clone's own size for other hosts.

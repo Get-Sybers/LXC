@@ -94,7 +94,7 @@ DEFAULTS = {
     "storage_path": "/srv/gitlab-mirror",
     "github_token_file": "/etc/gitlab-mirror/github-token",
     "gitlab_token_file": "/etc/gitlab-mirror/gitlab-token",
-    "budget_gb": 4000,
+    "budget_gb": 0,
     "max_repo_gb": 20,
     "size_allow": [],
     "include": [],
@@ -580,6 +580,11 @@ def human(nbytes: float) -> str:
             return f"{nbytes:.1f} {unit}" if unit != "B" else f"{int(nbytes)} B"
         nbytes /= 1024
     return f"{nbytes:.1f} TB"
+
+
+def budget_text(cfg: dict) -> str:
+    budget = float(cfg["budget_gb"])
+    return f"{budget:g} GB" if budget else f"none (the disk, less the {cfg['free_reserve_percent']}% reserve)"
 
 
 def load_config() -> dict:
@@ -1427,7 +1432,7 @@ class Engine:
             "| " + " | ".join(str(self.stats[k]) for k in REPORT_COUNTS) + " |",
             "", "## Storage", "",
             f"- Stored: {human(after)} (growth since the last run: {human(growth)})",
-            f"- Budget: {self.cfg['budget_gb']} GB; disk free: {human(disk.free)} of {human(disk.total)}",
+            f"- Budget: {budget_text(self.cfg)}; disk free: {human(disk.free)} of {human(disk.total)}",
             "", "| Tier | Repositories | Stored |", "| --- | --- | --- |",
             *[f"| {TIER_NAMES.get(r['tier'], r['tier'])} | {r['n']} | {human(r['bytes'])} |" for r in tiers],
             "", "## Repositories by status", "", "| Status | Count |", "| --- | --- |",
@@ -1536,7 +1541,7 @@ def dry_run(cfg: dict) -> int:
     for depth in sorted(per_depth):
         lines.append(f"| references, depth {depth} (known from earlier runs) | {per_depth[depth][0]} | {human(per_depth[depth][1])} |")
     total = sum(v[1] for v in per_tier.values()) + sum(v[1] for v in per_depth.values())
-    lines += ["", f"Total: {human(total)}; budget {cfg['budget_gb']} GB.",
+    lines += ["", f"Total: {human(total)}; budget: {budget_text(cfg)}.",
               "References are found by scanning mirrored repositories, so depths beyond the seed appear once a run has scanned them.",
               f"GitHub API calls: {eng.gh.calls}."]
     text = "\n".join(lines) + "\n"

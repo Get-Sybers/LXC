@@ -150,10 +150,10 @@ lxc_gitlab_mirror_bot_token_renew_days: 30
 # systemd OnCalendar for the weekly run; a run missed while the host was off
 # starts at the next boot (Persistent=true).
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
-# The storage budget in GB (0: only the free-space reserve limits growth). When
-# it is reached, new repositories are skipped and reported, existing ones keep
-# updating.
-lxc_gitlab_mirror_budget_gb: 3500
+# The storage budget in GB. 0, the default: no budget — the mirror grows until
+# the free-space reserve below is reached. A number caps it: past it, new
+# repositories are skipped and reported, existing ones keep updating.
+lxc_gitlab_mirror_budget_gb: 0
 # Free space kept for git repacking: no new repository is added below it, and a
 # run stops before free space falls under half of it.
 lxc_gitlab_mirror_free_reserve_percent: 15

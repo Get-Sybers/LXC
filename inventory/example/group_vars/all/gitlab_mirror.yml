@@ -21,10 +21,11 @@ lxc_gitlab_mirror_external_url: "CHANGE-ME"
 lxc_gitlab_mirror_allowed_sources: []
 # The repository volume (mp0): local SSD or a local ZFS pool, never NFS. The
 # estimate for the full pool is about 3 TB (1 to 14 TB); start at 4 TB, run a
-# dry run, then set the budget and grow the volume (pct resize) to match.
+# dry run, then grow the volume (pct resize) to match. There is no budget: the
+# volume is the limit, less the free space kept for repacking.
 lxc_gitlab_mirror_data_storage: "{{ lxc_storage }}"
 lxc_gitlab_mirror_data_gb: 4096
-lxc_gitlab_mirror_budget_gb: 3500
+lxc_gitlab_mirror_budget_gb: 0
 # When the weekly run starts (systemd OnCalendar).
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
 # Overrides of the computed pool: host/owner/name, globs allowed.
