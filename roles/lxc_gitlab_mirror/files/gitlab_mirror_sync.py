@@ -1653,7 +1653,8 @@ class Engine:
         git_dir = self.work / hashlib.sha256(done.rid.encode()).hexdigest()[:20]
         shutil.rmtree(git_dir, ignore_errors=True)
         try:
-            git(["init", "--bare", "--quiet", str(git_dir)], None, env)
+            # git's newer format names objects with 64 digits instead of 40; a repository is one or the other.
+            git(["init", "--bare", "--quiet", f"--object-format={'sha256' if len(commit) == 64 else 'sha1'}", str(git_dir)], None, env)
             git(["remote", "add", "mirror", f"{self.cfg['gitlab_url'].rstrip('/')}/{path}.git"], git_dir, env)
             git(["fetch", "--quiet", "--no-tags", "--depth=1", f"--filter=blob:limit={int(self.cfg['max_manifest_kb'])}k", "mirror",
                  f"+refs/heads/{branch}:refs/heads/tip"], git_dir, env)
@@ -2330,6 +2331,9 @@ class _FakeFetch:
         def heads() -> str:
             return subprocess.run(["git", "for-each-ref"], cwd=git_dir, env=self.env, check=True, capture_output=True, text=True).stdout
         before = heads()
+        if "newer" in rid and not before:
+            shutil.rmtree(git_dir)
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", "--object-format=sha256", str(git_dir)], env=self.env, check=True)
         subprocess.run(["git", "fetch", "-q", details["url"], "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
                        cwd=git_dir, env=self.env, check=True)
         after = heads()
@@ -2356,7 +2360,8 @@ def engine_rehearsal(check) -> None:
             """Commit files to an upstream repository, made when it is not there yet."""
             work = root / "upstream" / name
             if not work.exists():
-                subprocess.run(["git", "init", "-q", "-b", "main", str(work)], env=env, check=True)
+                form = "sha256" if "newer" in name else "sha1"
+                subprocess.run(["git", "init", "-q", "-b", "main", f"--object-format={form}", str(work)], env=env, check=True)
             for path, text in files.items():
                 (work / path).parent.mkdir(parents=True, exist_ok=True)
                 (work / path).write_text(text, encoding="utf-8")
@@ -2428,6 +2433,12 @@ def engine_rehearsal(check) -> None:
             commit("me/app", {"README.md": "Now also https://github.com/acme/fresh\n"})
             run()
             check("a new dependency comes in with the change that names it", fetched(), ["github.com/me/app", "github.com/acme/fresh"])
+
+            commit("me/newer", {"README.md": "Kept in SHA-256, and uses https://github.com/acme/quiet\n"})
+            commit("acme/quiet", {"README.md": "x\n"})
+            hub.lists["user/repos"].append("me/newer")
+            run()
+            check("a repository in git's SHA-256 format is looked into like any other", fetched(), ["github.com/me/newer", "github.com/acme/quiet"])
 
             commit("fan/later", {"README.md": "just starred\n"})
             hub.lists["user/starred"].append("fan/later")

@@ -84,6 +84,7 @@ module Gitlab
 
       def initialize(dir) = @dir = dir
       def size = 1.5
+      def remove = FileUtils.rm_rf(dir)
       def write_ref(path, oid) = git(dir, 'update-ref', path, oid)
       def delete_refs(*names) = names.each { |name| git(dir, 'update-ref', '-d', name) }
       def find_remote_root_ref(url, _authorization) = git(UPSTREAMS.fetch(url), 'symbolic-ref', '--short', 'HEAD').strip
@@ -128,7 +129,11 @@ class Repository
     specs = refmap.map { |map| REFMAPS[map] || map }
     options = %w[--porcelain --dry-run --force --no-write-fetch-head --no-tags] + (prune ? ['--prune'] : [])
     dir = raw_repository.dir
-    changes = git(dir, 'fetch', *options, UPSTREAMS[url], *specs).lines.map { |line| line.chomp[2..].split }
+    begin
+      changes = git(dir, 'fetch', *options, UPSTREAMS[url], *specs).lines.map { |line| line.chomp[2..].split }
+    rescue RuntimeError => e
+      raise Gitlab::Git::CommandError, "13:fetch remote: #{e.message.inspect}: exit status 128."
+    end
     git(dir, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', UPSTREAMS[url], *changes.map { |_old, new, _ref| new }.uniq.reject { |oid| oid.match?(/\A0+\z/) }) if changes.any?
     begin
       git(dir, 'update-ref', '--stdin', stdin: changes.map { |_old, new, ref| new.match?(/\A0+\z/) ? "delete #{ref}\n" : "update #{ref} #{new}\n" }.join)
@@ -148,10 +153,15 @@ class Project
   def initialize(id, full_path)
     @id = id
     @full_path = full_path
-    dir = File.join(ROOT, 'gitlab', id.to_s)
-    system('git', 'init', '-q', '--bare', '-b', 'main', dir, exception: true)
-    @repository = Repository.new(dir)
+    @repository = Repository.new(File.join(ROOT, 'gitlab', id.to_s))
+    create_repository
     ALL[id] = self
+  end
+
+  def create_repository(force: false, object_format: 'sha1')
+    raise ArgumentError if File.exist?(repository.raw_repository.dir) && !force
+
+    system('git', 'init', '-q', '--bare', '-b', 'main', "--object-format=#{object_format}", repository.raw_repository.dir, exception: true)
   end
 
   def self.find(id) = ALL.fetch(id) { raise ActiveRecord::RecordNotFound }
@@ -204,9 +214,9 @@ def check(label, got, want)
   puts(got == want ? "ok   #{label}" : "BAD  #{label}: got #{got.inspect}, want #{want.inspect}")
 end
 
-def upstream(url, name)
+def upstream(url, name, format: 'sha1')
   dir = File.join(ROOT, 'upstream', name)
-  system('git', 'init', '-q', '-b', 'main', dir, exception: true)
+  system('git', 'init', '-q', '-b', 'main', "--object-format=#{format}", dir, exception: true)
   UPSTREAMS[url] = dir
 end
 
@@ -295,6 +305,14 @@ answer = fetch(project_id: 4, url: other, default_branch: nil)
 check('another host is asked for its default branch, and never gets the token', [answer['default_branch'], HEADERS.last], ['main', ''])
 check('whether a repository is there', [ask(do: 'exists', url: other)['exists'], ask(do: 'exists', url: 'https://codeberg.org/no/where.git')['exists'],
   ask(do: 'exists', url: 'https://inside.example/a.git')['exists']], [true, false, false])
+newer = 'https://github.com/acme/newer.git'
+new_dir = upstream(newer, 'newer', format: 'sha256')
+first = commit(new_dir)
+Project.new(6, 'mirror/github.com/acme/newer')
+answer = fetch(project_id: 6, url: newer)
+check('a repository in git\'s SHA-256 format is mirrored in it', [answer['ok'], answer['moved'], answer['commit'], first.length], [true, 1, first, 64])
+second = commit(new_dir, 'more')
+check('and is updated like any other', fetch(project_id: 6, url: newer).slice('ok', 'moved', 'commit'), { 'ok' => true, 'moved' => 1, 'commit' => second })
 upstream('https://github.com/acme/empty.git', 'empty')
 Project.new(5, 'mirror/github.com/acme/empty')
 check('an empty upstream is said to be empty', fetch(project_id: 5, url: 'https://github.com/acme/empty.git').slice('ok', 'empty', 'moved'), { 'ok' => true, 'empty' => true, 'moved' => 0 })

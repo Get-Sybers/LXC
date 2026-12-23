@@ -104,6 +104,8 @@ name, beside one line per host for all the rest (M5).
   tip as the tag `mirror-backup/<UTC time>/heads/<branch>`, and a tag that moves keeps its own as `…/tags/<tag>` unless a branch still has
   that commit. Git cannot hold both `a` and `a/b`: when upstream replaces one with the other, the old one lives on as its backup tag. Branches
   that dependency bots rewrite all the time (`backup_skip_branches`) keep no old tips.
+- **Either object format.** A repository in git's newer SHA-256 format is mirrored in it. (GitLab still calls its support for that format an
+  experiment: browsing one may have rough edges, cloning it does not.)
 - **Git LFS objects** of a repository whose `.gitattributes` uses LFS are fetched too. Objects upstream has lost are a warning in the report,
   and the history is mirrored without them.
 - **Release files** are copied, as GitLab generic packages (`release/<tag>/<file>`), for repositories on `release_include` only. Wikis, issues

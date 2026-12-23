@@ -29,14 +29,16 @@ class GitlabMirrorFetch
   BACKUP = 'refs/tags/mirror-backup/'
   # How Gitaly and git say that a and a/b cannot both be names, and where upstream's names are put to find out which.
   CONFLICT = /file directory conflict|exists; cannot create/
+  # How git says that upstream names its objects by SHA-256 and the project's new, empty repository by SHA-1.
+  OTHER_FORMAT = /mismatched algorithms/
   UPSTREAM = 'refs/mirror-upstream/'
   # What this needs of GitLab, asked for by name when it starts: a release that no longer has it is refused then, and
   # not in the middle of a run.
   NEEDS = {
     'Repository' => %i[fetch_as_mirror change_head expire_content_cache root_ref blob_at],
     'Gitlab::Git::Repository' => %i[list_refs write_ref delete_refs ancestor? branch_names_contains_sha
-      find_remote_root_ref size],
-    'Project' => %i[ensure_repository after_import],
+      find_remote_root_ref size remove],
+    'Project' => %i[ensure_repository create_repository after_import],
     'Projects::LfsPointers::LfsObjectDownloadListService' => %i[each_list_item],
     'Projects::LfsPointers::LfsDownloadService' => %i[execute],
     'Repositories::HousekeepingService' => %i[increment! needed? execute]
@@ -141,11 +143,23 @@ class GitlabMirrorFetch
     read(project, url, address, %i[heads tags])
     []
   rescue StandardError => e
-    aside = e.message.match?(CONFLICT) ? step_aside(project, url, address, before, stamp) : []
-    raise if aside.empty?
-
+    if before.empty? && e.message.match?(OTHER_FORMAT)
+      aside = []
+      start_over_in_sha256(project)
+    else
+      aside = e.message.match?(CONFLICT) ? step_aside(project, url, address, before, stamp) : []
+      raise if aside.empty?
+    end
     read(project, url, address, %i[heads tags])
     aside
+  end
+
+  # A repository is one format or the other from its first moment, and nothing tells which one upstream is until it is
+  # asked. The project's own is still empty: it is made again in upstream's.
+  def start_over_in_sha256(project)
+    project.repository.raw_repository.remove
+    project.repository.expire_content_cache
+    raise Refused, 'GitLab could not make a SHA-256 repository' unless project.create_repository(force: true, object_format: 'sha256')
   end
 
   # Git holds no two names of which one is a directory of the other. When upstream has replaced a with a/b, or the other
