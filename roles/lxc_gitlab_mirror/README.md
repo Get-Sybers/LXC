@@ -51,7 +51,7 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 | `lxc_gitlab_mirror_data_storage` / `_data_gb` / `_data_path` | `{{ lxc_storage }}` / `4096` / `/srv/gitlab-mirror` | Without a node directory, the data volume (`mp0`): local SSD or ZFS, never NFS; grow it with `pct resize`. |
 | `lxc_gitlab_mirror_gitlab_version` | `19.7.0` | GitLab CE release the image carries; `server` refuses a template that carries another. Set in `templates/gitlab-mirror/template.yml` for the bake. |
 | `lxc_gitlab_mirror_apt_key_fingerprint` | GitLab's package repository signing key | The bake refuses a key with any other fingerprint. |
-| `lxc_gitlab_mirror_schedule` | `Sun *-*-* 03:00:00` | When the weekly run starts; a missed run starts at the next boot. |
+| `lxc_gitlab_mirror_schedule` | `Sun *-*-* 03:00:00` | When the weekly run starts, in UTC unless a time zone is named at its end; a missed run starts at the next boot. |
 | `lxc_gitlab_mirror_requests_per_minute` / `_concurrency` / `_large_repo_gb` | `20` / `2` / `2` | The pace: git requests to any one host, repositories at once, and the size from which one is fetched at a time. |
 | `lxc_gitlab_mirror_budget_gb` | `0` (none) | No budget by default: the volume, less the free-space reserve, is the limit. A number caps new repositories; existing ones keep updating. |
 | `lxc_gitlab_mirror_free_reserve_percent` | `15` | Free space kept for repacking; a run stops before free space falls under half of it. |
@@ -59,6 +59,7 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 | `lxc_gitlab_mirror_reference_depth` | `1` | Levels references are followed from the seed; `0` follows them to the end. |
 | `lxc_gitlab_mirror_scan_workflows` | `false` | Whether a repository named only by a GitHub Actions workflow counts as a reference. |
 | `lxc_gitlab_mirror_reference_ignore_sources` | `[]` | Repositories mirrored without looking at what they name (a data set that lists tens of thousands). |
+| `lxc_gitlab_mirror_lfs_without_token` / `_lfs_max_gb` | `false` / `10` | Whether LFS files GitHub refuses the token (other accounts' repositories) are asked for without it, and the size from which one repository's are left out. |
 | `lxc_gitlab_mirror_include` / `_exclude` / `_release_include` | `[]` | `host/owner/name` (globs allowed): always mirrored / never mirrored / release files copied too. |
 | `lxc_gitlab_mirror_github_token_item` / `_root_password_item` | `""` | The 1Password items that hold the read-only GitHub token and GitLab's initial administrator password; `_field` names another field than `password`. |
 | `lxc_gitlab_mirror_github_token` / `_root_password` | `""` | **Secret.** The values themselves, from a vaulted file, for a site without 1Password. |

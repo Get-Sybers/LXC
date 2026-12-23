@@ -11,10 +11,11 @@
 # moves all branches and tags at once. Nothing is ever pushed anywhere, and nothing upstream deletes is deleted here.
 #
 # GitHub is asked with the token every time. It comes from the unit's credentials, is handed to GitLab for the one
-# fetch, and is not stored in GitLab.
+# fetch, and is not stored in GitLab. One thing GitHub refuses a fine-grained token: the LFS files of repositories its
+# account does not own, public or not. They are asked for without it only when the service says so (lfs_without_token).
 #
 # It answers on a Unix socket only gitlab-mirror-sync's group may open: one JSON object per connection each way.
-#   {"do": "fetch", "project_id": 7, "url": "https://github.com/o/r.git", "default_branch": "main"}
+#   {"do": "fetch", "project_id": 7, "url": "https://github.com/o/r.git", "default_branch": "main", "lfs": "new"}
 #   {"do": "exists", "url": "https://codeberg.org/o/r.git"}
 #   {"do": "check"}
 
@@ -32,6 +33,8 @@ class GitlabMirrorFetch
   # How git says that upstream names its objects by SHA-256 and the project's new, empty repository by SHA-1.
   OTHER_FORMAT = /mismatched algorithms/
   UPSTREAM = 'refs/mirror-upstream/'
+  # How GitLab passes on that the LFS service of upstream does not accept who asks.
+  LFS_REFUSED = /Error: (Forbidden|Unauthorized)/
   # What this needs of GitLab, asked for by name when it starts: a release that no longer has it is refused then, and
   # not in the middle of a run.
   NEEDS = {
@@ -41,6 +44,7 @@ class GitlabMirrorFetch
     'Project' => %i[ensure_repository create_repository after_import],
     'Projects::LfsPointers::LfsObjectDownloadListService' => %i[each_list_item],
     'Projects::LfsPointers::LfsDownloadService' => %i[execute],
+    'Projects::LfsPointers::LfsListService' => %i[execute],
     'Repositories::HousekeepingService' => %i[increment! needed? execute]
   }.freeze
 
@@ -84,12 +88,14 @@ class GitlabMirrorFetch
 
     project.repository.expire_content_cache
     head = point_head(project, url, request['default_branch'], after)
-    warnings = moved.any? && request['lfs'] ? fetch_lfs(project, url, head, before.empty? ? nil : moved.values) : []
+    all = before.empty? || request['lfs'] == 'all'
+    wanted = request['lfs'] && (all || moved.any?)
+    lfs, warnings = wanted ? fetch_lfs(project, url, head, all ? nil : moved.values, request) : ['', []]
     settle(project, before.empty?) if moved.any?
 
     {
       'moved' => moved.size, 'kept' => kept.size, 'empty' => after.empty?, 'default_branch' => plain(head.to_s),
-      'commit' => after["refs/heads/#{head}".b].to_s, 'bytes' => (project.repository.raw_repository.size * 1.megabyte).to_i,
+      'commit' => after["refs/heads/#{head}".b].to_s, 'bytes' => stored(project), 'lfs' => lfs,
       'warnings' => warnings.first(5).map { |warning| plain(warning) } + (warnings.size > 5 ? ["and #{warnings.size - 5} more"] : [])
     }
   end
@@ -225,21 +231,47 @@ class GitlabMirrorFetch
     nil
   end
 
-  # The LFS objects the mirror lacks. One that upstream has lost, or no longer hands out, is a warning: the history is
-  # there without it.
-  def fetch_lfs(project, url, head, revisions)
+  # Fetches the LFS objects the mirror lacks. Returns '' when it has them all, else why not (refused, too-large or
+  # failed), and what to say about it. The history is there without them, and the service asks for them again.
+  def fetch_lfs(project, url, head, revisions, request)
     attributes = project.repository.blob_at(head, '.gitattributes') if head
-    return [] unless attributes&.data.to_s.include?('filter=lfs')
+    return ['', []] unless attributes&.data.to_s.include?('filter=lfs')
 
-    wanted = { import_url: url, updated_revisions: revisions, http_authorization_header: authorization_for(url) }
+    limit = request['lfs_max_bytes'].to_i
+    size = limit.zero? ? 0 : lfs_size(project, revisions)
+    return ['too-large', ["LFS: #{size.fdiv(1.gigabyte).round(1)} GB of files, over the limit; not fetched"]] if size > limit
+
+    problems = lfs_objects(project, url, revisions, request['lfs_without_token'])
+    return ['refused', ['LFS: upstream refuses the mirror its LFS files']] unless problems
+
+    [problems.any? ? 'failed' : '', problems]
+  rescue StandardError => e
+    ['failed', ["LFS: #{e.message}"]]
+  end
+
+  def lfs_size(project, revisions)
+    Projects::LfsPointers::LfsListService.new(project, nil, { updated_revisions: revisions }.compact).execute.values.sum
+  end
+
+  # Has GitLab fetch them. Returns what went wrong with single ones, nil when upstream refuses to say where they are.
+  def lfs_objects(project, url, revisions, without_token, authorization = authorization_for(url))
     problems = []
+    wanted = { import_url: url, updated_revisions: revisions, http_authorization_header: authorization }
     Projects::LfsPointers::LfsObjectDownloadListService.new(project, nil, wanted.compact_blank).each_list_item do |object|
       result = Projects::LfsPointers::LfsDownloadService.new(project, object).execute
       problems << result[:message].to_s if result.is_a?(Hash) && result[:status] == :error
     end
     problems
-  rescue StandardError => e
-    [*problems, "LFS: #{e.message}"]
+  rescue Projects::LfsPointers::LfsObjectDownloadListService::LfsObjectDownloadListError => e
+    raise unless e.message.match?(LFS_REFUSED)
+
+    lfs_objects(project, url, revisions, false, '') if without_token && authorization.present?
+  end
+
+  # What the project takes up: its repository, and the LFS files it has.
+  def stored(project)
+    files = LfsObject.joins(:lfs_objects_projects).where(lfs_objects_projects: { project_id: project.id }).sum(:size)
+    (project.repository.raw_repository.size * 1.megabyte).to_i + files.to_i
   end
 
   # What GitLab does itself after an import or a change: caches, statistics, housekeeping.

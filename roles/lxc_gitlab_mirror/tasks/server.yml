@@ -399,6 +399,8 @@
         'notify_webhook': lxc_gitlab_mirror_notify_webhook,
         'token_warn_days': lxc_gitlab_mirror_token_warn_days,
         'lfs': lxc_gitlab_mirror_lfs | bool,
+        'lfs_without_token': lxc_gitlab_mirror_lfs_without_token | bool,
+        'lfs_max_gb': lxc_gitlab_mirror_lfs_max_gb,
         'deps_dev_url': lxc_gitlab_mirror_deps_dev_url,
         'galaxy_url': lxc_gitlab_mirror_galaxy_url,
         'deps_cache_days': lxc_gitlab_mirror_deps_cache_days,
