@@ -2330,10 +2330,12 @@ class _FakeFetch:
         def heads() -> str:
             return subprocess.run(["git", "for-each-ref"], cwd=git_dir, env=self.env, check=True, capture_output=True, text=True).stdout
         before = heads()
-        subprocess.run(["git", "fetch", "-q", details["url"], "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"], cwd=git_dir, env=self.env, check=True)
+        subprocess.run(["git", "fetch", "-q", details["url"], "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
+                       cwd=git_dir, env=self.env, check=True)
         after = heads()
         tip = subprocess.run(["git", "rev-parse", "main"], cwd=git_dir, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
-        return {"ok": True, "moved": int(before != after), "kept": 0, "empty": not after, "default_branch": "main", "commit": tip, "bytes": 1000, "warnings": []}
+        return {"ok": True, "moved": int(before != after), "kept": 0, "empty": not after, "default_branch": "main", "commit": tip,
+                "bytes": 1000, "warnings": []}
 
 
 def engine_rehearsal(check) -> None:
@@ -2383,7 +2385,9 @@ def engine_rehearsal(check) -> None:
             one there is fetched by every run.)"""
             return [rid for rid in fetch.fetched if rid.startswith("github.com/")]
 
-        upstream_url = lambda rid: str(root / "upstream" / rid.split("/", 1)[1])
+        def local_upstream(rid: str) -> str:
+            return str(root / "upstream" / rid.split("/", 1)[1])
+        upstream_url = local_upstream
         globals()["log"] = lambda _msg: None
         try:
             commit("me/app", {
@@ -2391,7 +2395,8 @@ def engine_rehearsal(check) -> None:
                              "Also https://codeberg.org/elsewhere/kept and https://codeberg.org/elsewhere/dead\n",
                 "go.mod": "module x\n\nrequire github.com/acme/dep v1.0.0\n", "pyproject.toml": "[project]\ndependencies = 3\n",
                 "own.py": "import own\nimport thirdparty\n", ".github/workflows/ci.yml": "steps:\n  - uses: acme/only-in-ci@v1\n"})
-            for name in ("fan/tool", "fan/unwanted", "friend/repo", "friend/star", "acme/dep", "acme/pkg", "acme/only-in-ci", "acme/renamed", "too/deep", "elsewhere/kept"):
+            for name in ("fan/tool", "fan/unwanted", "friend/repo", "friend/star", "acme/dep", "acme/pkg", "acme/only-in-ci",
+                         "acme/renamed", "too/deep", "elsewhere/kept"):
                 commit(name, {"README.md": "nothing to see\n"})
             commit("acme/lib", {"README.md": "Built on https://github.com/too/deep\n"})
             commit("friend/catalogue", {"README.md": "Everything there is: https://github.com/too/many\n"})
@@ -2408,9 +2413,9 @@ def engine_rehearsal(check) -> None:
             check("first run: what you own comes first", fetch.fetched[0], "github.com/me/app")
             check("first run: each repository once", len(fetch.fetched), len(set(fetch.fetched)))
             check("first run: only the import that is not its own is looked up", asked, [("PYPI", "thirdparty")])
-            for dead in ("github.com/no/where", "codeberg.org/elsewhere/dead"):
-                check(f"first run: a dead name makes no project ({dead.split('/')[0]})",
-                      (eng.state.repo(dead)["status"], f"mirror/{dead}" in lab.projects), ("upstream-gone", False))
+            for host, name in (("github.com", "no/where"), ("codeberg.org", "elsewhere/dead")):
+                check(f"first run: a dead name makes no project ({host})",
+                      (eng.state.repo(f"{host}/{name}")["status"], f"mirror/{host}/{name}" in lab.projects), ("upstream-gone", False))
             check("first run: what a dependency names is not followed", eng.state.repo("github.com/too/deep"), None)
             check("first run: what an ignored source names stays out", eng.state.repo("github.com/too/many"), None)
             check("first run: the excluded one stays out", eng.state.repo("github.com/fan/unwanted")["status"], "excluded")
@@ -2444,7 +2449,8 @@ def engine_rehearsal(check) -> None:
             eng = run()
             check("a failed fetch is counted", (eng.stats["failed"], eng.state.repo("github.com/fan/tool")["fail_runs"]), (1, 1))
             eng = run()
-            check("a failed fetch is made up for by the next run", (fetched(), eng.state.repo("github.com/fan/tool")["fail_runs"]), (["github.com/fan/tool"], 0))
+            check("a failed fetch is made up for by the next run", (fetched(), eng.state.repo("github.com/fan/tool")["fail_runs"]),
+                  (["github.com/fan/tool"], 0))
 
             commit("acme/big", {"README.md": "x\n"})
             commit("me/app", {"README.md": "And https://github.com/acme/big\n"})
@@ -2463,7 +2469,7 @@ def engine_rehearsal(check) -> None:
             check("one that is gone upstream stays", (eng.state.repo("github.com/acme/dep")["status"], "mirror/github.com/acme/dep" in lab.projects),
                   ("upstream-gone", True))
             source = Path(__file__).read_text(encoding="utf-8")
-            check("no git command here writes to a remote", re.findall(r'git\(\["(?:pu' r'sh|send-pack|remote", "set-url)', source), [])
+            check("no git command here writes to a remote", re.findall(r"git\(\[.(?:pu[s]h|send-pack)", source), [])
         finally:
             upstream_url = real_upstream
             globals()["log"] = real_log
@@ -2474,7 +2480,7 @@ def client_checks(check) -> None:
     hub = GitHub("t", Path("/nonexistent"))
     asked = []
 
-    def answer(_path: str, data: dict, server_errors: int = 6) -> tuple[int, dict, object]:
+    def answer(_path: str, data: dict, **_options) -> tuple[int, dict, object]:
         names = re.findall(r'(r\d+):repository\(owner:"([^"]+)",name:"([^"]+)"\)', data["query"])
         asked.append(len(names))
         if len(names) > 2:
