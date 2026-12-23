@@ -60,3 +60,45 @@ argument_specs:
         default: "present"
         choices: ["present", "absent"]
         description: "present upserts the item; absent removes it."
+  read:
+    short_description: "Read one field of one item from a 1Password Connect vault, under no_log."
+    description:
+      - >-
+        For a play that hands a credential kept in 1Password to a service. Checks the server and the token as main does,
+        reads the field with onepassword.connect.field_info, and leaves the value in the fact lxc_onepassword_item_value.
+    options:
+      lxc_onepassword_item_host:
+        type: str
+        required: false
+        default: ""
+        description: "Base URL of the 1Password Connect server, e.g. http://192.0.2.5:8080."
+      lxc_onepassword_item_token:
+        type: str
+        required: false
+        default: ""
+        description: "Connect access token (SECRET — supplied from the vaulted secrets file; no real default)."
+      lxc_onepassword_item_vault_id:
+        type: str
+        required: false
+        default: ""
+        description: "The 1Password vault id the token may read."
+      lxc_onepassword_item_validate_certs:
+        type: bool
+        required: false
+        default: true
+        description: "Whether to validate the Connect server's TLS certificate (ignored for http://)."
+      lxc_onepassword_item_health_path:
+        type: str
+        required: false
+        default: "/health"
+        description: "Unauthenticated readiness path probed before the read."
+      lxc_onepassword_item_title:
+        type: str
+        required: false
+        default: ""
+        description: "Title of the item."
+      lxc_onepassword_item_field:
+        type: str
+        required: false
+        default: "password"
+        description: "Label of the field to read."

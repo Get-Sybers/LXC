@@ -1,0 +1,106 @@
+---
+# What an upsert (main) and a read (read) both need: the server answers, the
+# token reads the vault, and the server's sync with 1Password is running.
+- name: "connection | The Connect server and the vault are named"
+  ansible.builtin.assert:
+    that:
+      - lxc_onepassword_item_host | length > 0
+      - lxc_onepassword_item_vault_id | length > 0
+      - lxc_onepassword_item_title | length > 0
+    fail_msg: >-
+      lxc_onepassword_item needs lxc_onepassword_item_host,
+      lxc_onepassword_item_vault_id and lxc_onepassword_item_title.
+    quiet: true
+- name: "connection | A Connect access token must be supplied from the vault"
+  ansible.builtin.assert:
+    that:
+      - lxc_onepassword_item_token | length > 0
+    fail_msg: >-
+      lxc_onepassword_item_token is empty — supply the 1Password Connect
+      access token from your vaulted inventory/secrets/onepassword.yml.
+    quiet: true
+  no_log: true
+- name: "connection | Probe the 1Password Connect health endpoint"
+  ansible.builtin.uri:
+    url: "{{ lxc_onepassword_item_host }}{{ lxc_onepassword_item_health_path }}"
+    method: GET
+    validate_certs: "{{ lxc_onepassword_item_validate_certs }}"
+    status_code:
+      - 200
+  register: __lxc_onepassword_item_health
+  check_mode: false
+  changed_when: false
+  # A transport failure (refused/timeout/DNS) must become a clean diagnostic at
+  # the assert below, not an uncaught uri crash. -1 status is captured, not raised.
+  failed_when: false
+- name: "connection | Assert the Connect server is reachable and healthy"
+  ansible.builtin.assert:
+    that:
+      - (__lxc_onepassword_item_health.status | default(-1)) == 200
+    fail_msg: >-
+      1Password Connect did not return a healthy 200 at
+      {{ lxc_onepassword_item_host }}{{ lxc_onepassword_item_health_path }}
+      (got {{ __lxc_onepassword_item_health.status | default('unreachable') }}:
+      {{ __lxc_onepassword_item_health.msg | default('no response') }}). Check
+      lxc_onepassword_item_host, that the op-connect-api service is running,
+      and network reachability, then re-run.
+    success_msg: "1Password Connect is reachable and healthy (HTTP 200)."
+    quiet: true
+- name: "connection | Read the vault with the token (a fresh server starts its sync on this first authenticated request)"
+  ansible.builtin.uri:
+    url: "{{ lxc_onepassword_item_host }}/v1/vaults/{{ lxc_onepassword_item_vault_id }}"
+    headers:
+      Authorization: "Bearer {{ lxc_onepassword_item_token }}"
+    validate_certs: "{{ lxc_onepassword_item_validate_certs }}"
+    return_content: true
+    status_code:
+      - 200
+      - 401
+      - 403
+      - 404
+  register: __lxc_onepassword_item_vault
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+- name: "connection | Keep the read's status where the assertion can name it"
+  ansible.builtin.set_fact:
+    __lxc_onepassword_item_vault_status: "{{ __lxc_onepassword_item_vault.status | default(-1) | int }}"
+- name: "connection | The token reads the vault"
+  ansible.builtin.assert:
+    that: __lxc_onepassword_item_vault_status | int == 200
+    fail_msg: >-
+      Connect answered {{ __lxc_onepassword_item_vault_status }} to a read of vault
+      {{ lxc_onepassword_item_vault_id }} with this token:
+      {{ {'401': 'the token is not valid for this server (expired, revoked, or issued for another server)',
+          '403': 'the token has no read access to this vault',
+          '404': 'no such vault is visible to this token (wrong id, or the vault is not granted to the server)'}
+         [__lxc_onepassword_item_vault_status | string] | default('no answer') }}.
+    quiet: true
+- name: "connection | Wait for the server's sync to report ACTIVE"
+  ansible.builtin.uri:
+    url: "{{ lxc_onepassword_item_host }}{{ lxc_onepassword_item_health_path }}"
+    validate_certs: "{{ lxc_onepassword_item_validate_certs }}"
+    return_content: true
+    status_code:
+      - 200
+  register: __lxc_onepassword_item_sync
+  until: >-
+    (((__lxc_onepassword_item_sync.json | default({})).dependencies | default([]))
+     | selectattr('service', 'equalto', 'sync') | map(attribute='status') | list + ['']) | first == 'ACTIVE'
+  retries: 20
+  delay: 3
+  check_mode: false
+  changed_when: false
+  failed_when: false
+- name: "connection | Sync is ACTIVE"
+  ansible.builtin.assert:
+    that: >-
+      (((__lxc_onepassword_item_sync.json | default({})).dependencies | default([]))
+       | selectattr('service', 'equalto', 'sync') | map(attribute='status') | list + ['']) | first == 'ACTIVE'
+    fail_msg: >-
+      Connect's sync is not ACTIVE one minute after an authenticated read
+      (dependencies: {{ (__lxc_onepassword_item_sync.json | default({})).dependencies | default([]) }}).
+      The server cannot reach 1Password, or its credentials file is wrong; inspect
+      `journalctl -u op-connect-sync` inside the container.
+    quiet: true

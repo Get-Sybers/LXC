@@ -2,9 +2,14 @@
 
 Baked into the gitlab-mirror template by get_sybers.lxc.lxc_gitlab_mirror (tasks/bake.yml) and run by
 the gitlab-mirror-sync@.service units the role installs. Standard library only (Python 3.11+), plus the
-`gh`, `git` and `git-lfs` commands the template carries.
+`gh` and `git` commands the template carries.
 
-The pool, rebuilt at the start of every run:
+It decides what is mirrored and when; GitLab does the mirroring. For each repository that is new or has
+changed it asks gitlab-mirror-fetch.service, which runs inside GitLab, to fetch it: GitLab reads from the
+upstream straight into the project, with the code of its own importers. No repository passes through this
+program, and nothing is ever pushed anywhere.
+
+The pool, looked up again by every run:
 
   seed        every repository the token's account owns (its own and those of the organisations it
               administers), every repository it has starred, and, for each account it follows, every
@@ -17,28 +22,33 @@ The pool, rebuilt at the start of every run:
               Followed reference_depth levels from the seed (1: what the seed itself names; 0: to
               the end). GitHub Actions workflows are not read unless scan_workflows is set.
 
+What is new is found by asking GitHub when each repository was last pushed to, a hundred to a request.
+Only what moved is fetched, and what turns out to name something new brings that in with it. GitHub is
+always asked with the token, and at requests_per_minute.
+
 Each repository becomes a private GitLab project at mirror/<host>/<owner>/<name> with every branch,
 every tag and the full history. Nothing is ever removed or pruned: an overwritten branch or tag tip is
 kept as a tag under mirror-backup/<UTC time>/, and a repository that disappears upstream stays where
-it is with its status recorded. GitHub identity (renames, redirects, privacy) and private fetches go
-through gh (`gh api`, `gh auth git-credential`).
+it is with its status recorded.
 
 Commands (`gitlab-mirror-sync <command>`):
 
-  run                 the weekly run: seed, update, discover, mirror new, report (takes the lock)
-  dry-run             list what a run would mirror, per tier and depth, with sizes; clones nothing
-  repo <id>           mirror and scan one repository now (host/owner/name), then follow what it names
+  run                 the weekly run: look what is new, have it fetched, report (takes the lock)
+  dry-run             list the seed per tier with sizes, and what a run would do; fetches nothing
+  repo <id>           fetch and look into one repository now (host/owner/name), then what it names
+  changes [<day>]     what came in, moved or failed since a day (YYYY-MM-DD, UTC; else since the last run began)
   why <id>            why a repository is in the mirror (D7, upwards)
   dependents <id>     what names a repository (D7, downwards)
   status [<status>]   repositories by status
   gitconfig           the url.insteadOf lines that point a git client at the mirror
+  check               whether GitLab's fetch service answers, and this GitLab has what it needs
   unit <instance>     the systemd template unit's entry: run | dry-run | repo=<id>
-  self-test           the offline unit tests of the parsing and path rules
+  self-test           the offline unit tests
 
 Configuration: /etc/gitlab-mirror/config.json (written by the role's server entry point). The GitHub
 and GitLab tokens are read from $CREDENTIALS_DIRECTORY (systemd LoadCredential=) or, for a run by
 hand as root, from the files the configuration names. Tokens never appear in an argument list, a URL
-or a log line: git receives them through GIT_CONFIG_* environment variables, gh through GH_TOKEN.
+or a log line: gh receives its own through GH_TOKEN, and git the bot's through GIT_CONFIG_* variables.
 """
 from __future__ import annotations
 
@@ -55,6 +65,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -82,7 +93,7 @@ TIER_DEEP = 4         # every other reference
 TIER_NAMES = {0: "owned", 1: "starred", 2: "dependencies of owned", 3: "owned or starred by followed", 4: "other dependencies"}
 
 # The counters of a run's report, in its table's order (R3).
-REPORT_COUNTS = ("added", "updated", "unchanged", "failed", "gone", "dead", "skipped", "renamed", "corrupt")
+REPORT_COUNTS = ("added", "updated", "unchanged", "failed", "gone", "dead", "skipped", "renamed")
 
 # Repository status (R2). A repository is never deleted; its status says what happened to it.
 STATUSES = ("pending", "current", "failing", "upstream-gone", "access-lost", "renamed",
@@ -97,6 +108,7 @@ DEFAULTS = {
     "storage_path": "/srv/gitlab-mirror",
     "github_token_file": "/etc/gitlab-mirror/github-token",
     "gitlab_token_file": "/etc/gitlab-mirror/gitlab-token",
+    "fetch_socket": "/run/gitlab-mirror/fetch.sock",
     "budget_gb": 0,
     "max_repo_gb": 0,
     "size_allow": [],
@@ -105,19 +117,20 @@ DEFAULTS = {
     "release_include": [],
     "reference_hosts": [],
     "reference_depth": 1,
+    "reference_ignore_sources": [],
     "scan_workflows": False,
+    "requests_per_minute": 20,
     "concurrency": 2,
+    "large_repo_gb": 2,
+    "backup_skip_branches": ["dependabot/*", "renovate/*", "pre-commit-ci-update-config"],
     "max_scan_file_kb": 1024,
     "max_manifest_kb": 16384,
-    "fsck_period_weeks": 4,
     "free_reserve_percent": 15,
     "failing_after_runs": 2,
     "attempts": 3,
     "notify_failure_ratio": 0.05,
     "notify_webhook": "",
     "token_warn_days": 14,
-    "keep_work_clones": False,
-    "skip_recent_hours": 72,
     "deps_dev_url": "https://api.deps.dev/v3",
     "galaxy_url": "https://galaxy.ansible.com",
     "deps_cache_days": 30,
@@ -698,8 +711,16 @@ def is_workflow(path: str) -> bool:
 
 
 # --- Small helpers ------------------------------------------------------------------------------------
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
 def now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.timezone.utc).strftime(STAMP)
+
+
+def ago(**span) -> str:
+    """The time that long ago, written as now() and GitHub write it, so that the two compare as text."""
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**span)).strftime(STAMP)
 
 
 def printable(text: str) -> str:
@@ -753,6 +774,10 @@ class LookupUnavailable(Exception):
     """A package index did not answer: the name is neither resolved nor known to have no repository."""
 
 
+class Throttled(Exception):
+    """A git host asked to be left alone for a while."""
+
+
 # --- State (S4, D7, R2): one SQLite database ----------------------------------------------------------
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS repos (
@@ -771,7 +796,17 @@ CREATE TABLE IF NOT EXISTS pkgcache (system TEXT, name TEXT, repo TEXT, fetched 
 CREATE TABLE IF NOT EXISTS releases (repo TEXT, tag TEXT, PRIMARY KEY (repo, tag));
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, mode TEXT, started TEXT, finished TEXT,
   ok INTEGER, stored_bytes INTEGER, stats TEXT);
+CREATE TABLE IF NOT EXISTS events (at TEXT, repo TEXT, what TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS events_at ON events (at);
+CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT);
 """
+# Columns of repos that a database written by an earlier release gains when it is opened.
+LATER_COLUMNS = (
+    "pushed_at",    # the upstream's last push, as GitHub last said
+    "pulled_push",  # the push the mirror has; when the two differ there is something to fetch
+    "checked_at",   # when GitHub was last asked about it; empty: never
+    "description",
+)
 
 
 class State:
@@ -782,7 +817,29 @@ class State:
         self.lock = threading.RLock()
         if not readonly:
             self.db.execute("PRAGMA journal_mode=WAL")
+            # A commit does not wait for the disk: what a power cut can lose is the last moments, never the
+            # database, and the next run finds the same things to do again.
+            self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.executescript(SCHEMA)
+            known = {column["name"] for column in self.db.execute("PRAGMA table_info(repos)")}
+            for column in LATER_COLUMNS:
+                if column not in known:
+                    self.db.execute(f"ALTER TABLE repos ADD COLUMN {column} TEXT")
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """Everything written inside becomes one commit; inside another, a part of that one."""
+        with self.lock:
+            if self.db.in_transaction:
+                yield
+                return
+            self.db.execute("BEGIN")
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:
@@ -811,7 +868,9 @@ class State:
             self.x("INSERT INTO repos (id, tier, depth, first_seen) VALUES (?, ?, ?, ?)", (rid, tier, depth, now()))
             return True
         if (tier, depth) < (existing["tier"], existing["depth"]):
-            self.x("UPDATE repos SET tier = ?, depth = ? WHERE id = ?", (tier, depth, rid))
+            self.x("UPDATE repos SET tier = ?, depth = MIN(depth, ?) WHERE id = ?", (tier, depth, rid))
+        elif depth < existing["depth"]:
+            self.x("UPDATE repos SET depth = ? WHERE id = ?", (depth, rid))
         return False
 
     def reason(self, rid: str, kind: str, via: str, depth: int) -> None:
@@ -827,49 +886,71 @@ class State:
     def stored_total(self) -> int:
         return int(self.q("SELECT COALESCE(SUM(stored_bytes), 0) AS n FROM repos WHERE project_id IS NOT NULL")[0]["n"])
 
+    def fact(self, name: str) -> str:
+        rows = self.q("SELECT value FROM facts WHERE name = ?", (name,))
+        return rows[0]["value"] if rows else ""
+
+    def set_fact(self, name: str, value: str) -> None:
+        self.x("INSERT OR REPLACE INTO facts (name, value) VALUES (?, ?)", (name, value))
+
 
 # --- GitHub through the gh CLI (A1, A3) ---------------------------------------------------------------
 class GitHub:
-    """Every GitHub API call goes through `gh api`. The rate limit headers of each answer are read; below
-    the floor the client sleeps until the window resets, and a secondary limit's Retry-After is honoured."""
+    """Every GitHub API call goes through `gh api`, with the token, one a second at most. The rate limit headers of
+    each answer are read: below the floor every call waits until the window resets, and a secondary limit's Retry-After
+    is honoured."""
 
-    FLOOR = 100
+    # The token's limit is the account's own, shared with whatever else it does: this much an hour is left to that.
+    FLOOR = 1000
+    PER_MINUTE = 60
+    # Repositories asked about in one GraphQL request, which costs one point of 5,000 an hour whatever their number.
+    BATCH = 100
 
     def __init__(self, token: str, config_dir: Path):
+        self.pace = Pace(self.PER_MINUTE)
         self.env = dict(os.environ, GH_TOKEN=token, GH_HOST="github.com", GH_PROMPT_DISABLED="1", NO_COLOR="1",
                         GH_NO_UPDATE_NOTIFIER="1", GH_CONFIG_DIR=str(config_dir))
         self.lock = threading.Lock()
         self.calls = 0
         self.token_expiry = ""
 
-    def api(self, path: str) -> tuple[int, dict, object]:
-        for attempt in range(6):
-            proc = subprocess.run(["gh", "api", "--include", "-H", "Accept: application/vnd.github+json", path],
-                                  env=self.env, capture_output=True, text=True, check=False)
+    def api(self, path: str, data: dict | None = None, server_errors: int = 10) -> tuple[int, dict, object]:
+        """(status, headers, body) of one request; a server error is returned after that many tries."""
+        command = ["gh", "api", "--include", "-H", "Accept: application/vnd.github+json", path]
+        if data is not None:
+            command += ["--input", "-"]
+        for attempt in range(10):
+            self.pace.turn()
+            try:
+                proc = subprocess.run(command, input=json.dumps(data) if data is not None else None, env=self.env, capture_output=True,
+                                      encoding="utf-8", errors="replace", check=False, timeout=180)
+                (status, headers, body), said = self._split(proc.stdout), proc.stderr.strip()[:300]
+            except subprocess.TimeoutExpired:
+                status, headers, body, said = 0, {}, None, "no answer within three minutes"
             with self.lock:
                 self.calls += 1
-            status, headers, body = self._split(proc.stdout)
+            if status >= 500 and attempt + 1 >= server_errors:
+                return status, headers, body
             if status == 0 or status >= 500:
-                # An outage at GitHub or on the way there: wait it out before giving up on a run of days.
-                if attempt < 5:
-                    time.sleep(10 * 2 ** attempt)
+                # An outage at GitHub or on the way there: waited out for most of an hour, as the next run is a week away.
+                if attempt < 9:
+                    time.sleep(min(10 * 2 ** attempt, 600))
                     continue
-                if status == 0:
-                    raise RunError(f"gh api {path} gave no answer: {proc.stderr.strip()[:300]}")
+                raise RunError(f"gh api {path} gave no answer: {said}")
             if status == 401:
                 raise RunError("GitHub rejected the token (HTTP 401); renew it in the vaulted secrets file and re-run the server entry point")
             retry_after = int(headers.get("retry-after", "0") or 0)
             remaining = headers.get("x-ratelimit-remaining")
             limited = status in (403, 429) and (retry_after or remaining == "0")
             if limited:
-                self._sleep_for(headers, retry_after, attempt)
+                self._hold(headers, retry_after, attempt)
                 continue
             if remaining is not None and int(remaining) < self.FLOOR:
-                self._sleep_for(headers, 0, attempt)
+                self._hold(headers, 0, attempt)
             if "github-authentication-token-expiration" in headers:
                 self.token_expiry = headers["github-authentication-token-expiration"]
             return status, headers, body
-        raise RunError(f"gh api {path}: still rate limited after six waits")
+        raise RunError(f"gh api {path}: still rate limited after ten waits")
 
     @staticmethod
     def _split(out: str) -> tuple[int, dict, object]:
@@ -884,15 +965,15 @@ class GitHub:
             headers[key.strip().lower()] = value.strip()
         return status, headers, _json(body) if body.strip() else None
 
-    @staticmethod
-    def _sleep_for(headers: dict, retry_after: int, attempt: int) -> None:
+    def _hold(self, headers: dict, retry_after: int, attempt: int) -> None:
+        """Keep every call back until GitHub's limit has passed."""
         if retry_after:
             delay = retry_after
         else:
             reset = int(headers.get("x-ratelimit-reset", "0") or 0)
             delay = max(reset - int(time.time()), 0) + 5 if reset else 60 * (attempt + 1)
-        log(f"github: rate limit reached, waiting {delay}s")
-        time.sleep(min(delay, 3700))
+        log(f"github: close to the rate limit, waiting {delay}s")
+        self.pace.pause(min(delay, 3700))
 
     def pages(self, path: str):
         # The Link header says whether a page follows: GitHub filters blocked repositories out after it cuts
@@ -910,6 +991,29 @@ class GitHub:
                 return
             page += 1
 
+    def lookup(self, ids: list[str], fields: str) -> dict[str, dict | None]:
+        """What GitHub knows of each repository, by GraphQL. None: it knows none of that name. One that is left out
+        could not be read (an organisation that refuses the token, a query that took too long)."""
+        found: dict[str, dict | None] = {}
+        for start in range(0, len(ids), self.BATCH):
+            found |= self._lookup(ids[start:start + self.BATCH], fields)
+        return found
+
+    def _lookup(self, ids: list[str], fields: str) -> dict[str, dict | None]:
+        asked = " ".join(f"r{n}:repository(owner:{json.dumps(rid.split('/')[1])},name:{json.dumps(rid.split('/', 2)[2])}){{{fields}}}"
+                         for n, rid in enumerate(ids))
+        status, _headers, body = self.api("graphql", {"query": f"query{{{asked}}}"}, server_errors=2)
+        answer = body if isinstance(body, dict) else {}
+        data = answer.get("data")
+        if status != 200 or not isinstance(data, dict):
+            if len(ids) == 1:
+                return {}
+            # GitHub gives a query up when it takes too long: ask for half as many at a time.
+            half = len(ids) // 2
+            return self._lookup(ids[:half], fields) | self._lookup(ids[half:], fields)
+        unknown = {error["path"][0] for error in answer.get("errors") or [] if error.get("type") == "NOT_FOUND" and error.get("path")}
+        return {rid: data.get(f"r{n}") for n, rid in enumerate(ids) if data.get(f"r{n}") or f"r{n}" in unknown}
+
 
 # --- GitLab REST API (A5) ------------------------------------------------------------------------------
 class GitLab:
@@ -922,7 +1026,7 @@ class GitLab:
         body = json.dumps(data).encode() if data is not None else None
         req = urllib.request.Request(self.base + path, data=body, method=method,
                                      headers={"PRIVATE-TOKEN": self.token, "Content-Type": "application/json"})
-        for attempt in range(5):
+        for attempt in range(9):
             try:
                 with urllib.request.urlopen(req, context=self.ctx, timeout=120) as resp:
                     raw = resp.read()
@@ -931,16 +1035,16 @@ class GitLab:
                 raw = err.read().decode(errors="replace")
                 if err.code == 401:
                     raise RunError("GitLab rejected the bot token (HTTP 401); re-run the role's server entry point to issue a new one") from err
-                if err.code in (429, 502, 503, 504) and attempt < 4:
-                    time.sleep(int(err.headers.get("Retry-After", "0") or 0) or 5 * (attempt + 1))
+                if err.code in (429, 502, 503, 504) and attempt < 8:
+                    time.sleep(int(err.headers.get("Retry-After", "0") or 0) or min(5 * 2 ** attempt, 300))
                     continue
                 if err.code in ok:
                     return err.code, _json(raw)
                 return err.code, _json(raw) or {"message": raw[:300]}
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
-                if attempt == 4:
+            except (OSError, http.client.HTTPException) as err:
+                if attempt == 8:
                     raise RunError(f"GitLab at {self.base} is unreachable: {err}") from err
-                time.sleep(5 * (attempt + 1))
+                time.sleep(min(5 * 2 ** attempt, 300))
         raise RunError(f"GitLab {method} {path} kept failing")
 
     @staticmethod
@@ -951,7 +1055,7 @@ class GitLab:
         with lock:
             if full_path in cache:
                 return cache[full_path]
-            status, body = self.call("GET", f"/groups/{self.enc(full_path)}")
+            status, body = self.call("GET", f"/groups/{self.enc(full_path)}?with_projects=false")
             if status == 200:
                 cache[full_path] = body["id"]
                 return body["id"]
@@ -962,14 +1066,18 @@ class GitLab:
         with lock:
             status, body = self.call("POST", "/groups", {"name": leaf, "path": leaf, "parent_id": parent_id, "visibility": "private"})
             if status not in (200, 201):
-                status, body = self.call("GET", f"/groups/{self.enc(full_path)}")
+                said = body
+                status, body = self.call("GET", f"/groups/{self.enc(full_path)}?with_projects=false")
                 if status != 200:
-                    raise RunError(f"cannot create the group {full_path}: {body}")
+                    raise RuntimeError(f"cannot create the group {full_path}: {said}")
             cache[full_path] = body["id"]
             return body["id"]
 
     def project(self, path: str):
+        """The project at path, or None when there is none. Any other answer is a failure, never 'none'."""
         status, body = self.call("GET", f"/projects/{self.enc(path)}?statistics=true")
+        if status not in (200, 404):
+            raise RuntimeError(f"GitLab answered HTTP {status} about the project {path}: {body}")
         return body if status == 200 else None
 
     def create_project(self, path: str, namespace_id: int, description: str):
@@ -989,11 +1097,13 @@ class GitLab:
 
 # --- Package resolution: deps.dev and Ansible Galaxy (D3) ---------------------------------------------
 class DepsDev:
-    WORKERS = 8
+    WORKERS = 4
+    PER_MINUTE = 300
 
     def __init__(self, base: str, state: State, cache_days: int, galaxy: str = DEFAULTS["galaxy_url"]):
         self.base = base.rstrip("/")
         self.galaxy = galaxy.rstrip("/")
+        self.pace = Pace(self.PER_MINUTE)
         self.state = state
         self.cache_days = cache_days
         self.ctx = ssl.create_default_context()
@@ -1002,6 +1112,7 @@ class DepsDev:
         """The JSON at url, None when the index says there is none. An index that does not answer raises: the
         caller must not record that as 'this package has no repository'."""
         for attempt in range(4):
+            self.pace.turn()
             try:
                 with urllib.request.urlopen(url, context=self.ctx, timeout=60) as resp:
                     return _json(resp.read().decode())
@@ -1091,36 +1202,58 @@ class DepsDev:
         return ""
 
 
-# --- Git ------------------------------------------------------------------------------------------------
-def git(args: list[str], cwd: Path | None, env: dict, check: bool = True, timeout: int = 6 * 3600) -> subprocess.CompletedProcess:
-    # Paths and ref names are bytes: one that is not UTF-8 passes through instead of failing the repository.
+# --- GitLab's own fetch ---------------------------------------------------------------------------------
+class GitLabFetch:
+    """GitLab reads an upstream repository into a project itself; gitlab-mirror-fetch.service, inside GitLab, is where
+    it is asked to. Nothing of a repository passes through this program, and nothing is ever pushed anywhere."""
+
+    def __init__(self, path: str, patience: float = 900):
+        self.path = path
+        self.patience = patience
+
+    def ask(self, what: str, **details) -> dict:
+        """One request and its answer. The service takes a minute to start: it is waited for."""
+        give_up = time.monotonic() + self.patience
+        while True:
+            said = b""
+            with contextlib.suppress(FileNotFoundError, ConnectionError):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as line:
+                    line.connect(self.path)
+                    line.sendall(json.dumps({"do": what, **details}).encode() + b"\n")
+                    with line.makefile("rb") as answers:
+                        said = answers.readline()
+            if said:
+                return json.loads(said)
+            if time.monotonic() > give_up:
+                raise RunError(f"gitlab-mirror-fetch.service does not answer on {self.path}; see journalctl -u gitlab-mirror-fetch")
+            time.sleep(min(10, self.patience))
+
+
+# --- Reading a repository's tip ------------------------------------------------------------------------
+def git(args: list[str], cwd: Path | None, env: dict, timeout: int = 3600) -> str:
+    # Paths are bytes: one that is not UTF-8 passes through instead of failing the repository.
     proc = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="surrogateescape",
                           check=False, timeout=timeout)
-    if check and proc.returncode != 0:
+    if proc.returncode != 0:
         raise RuntimeError(f"git {args[0]}: {proc.stderr.strip()[-600:]}")
-    return proc
-
-
-def refs_of(git_dir: Path, env: dict, prefix: str) -> dict[str, str]:
-    out = git(["for-each-ref", "--format=%(objectname) %(refname)", prefix], git_dir, env).stdout
-    return {line.split(" ", 1)[1]: line.split(" ", 1)[0] for line in out.splitlines() if " " in line}
+    return proc.stdout
 
 
 def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: int, max_manifest: int, workflows: bool = False):
-    """Every repository and package the tree at commit names (D1, D2). Reads the local clone only.
+    """Every repository and package the tree at commit names (D1, D2). Reads the local copy only.
     GitHub Actions workflows, and what an action.yml uses, are left out unless workflows is set."""
     repos: set[str] = set()
     pkgs: set[tuple[str, str]] = set()
     modules: set[str] = set()
     own_modules: set[str] = set()
-    listing = git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit], git_dir, env).stdout
     wanted = []
-    for entry in listing.split("\0"):
+    for entry in git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit], git_dir, env).split("\0"):
         if not entry or "\t" not in entry:
             continue
         meta, path = entry.split("\t", 1)
         mode, kind, sha, size = meta.split()
-        if kind != "blob" or mode == "120000" or size == "-" or (is_workflow(path) and not workflows):
+        # A file too large to be read was not fetched, and has no size here.
+        if kind != "blob" or mode == "120000" or not size.isdigit() or (is_workflow(path) and not workflows):
             continue
         # A Python import of the repository's own module or package is not a dependency.
         if path.endswith(".py"):
@@ -1175,51 +1308,109 @@ class Result:
     changed: bool = False
     refs: set = dataclasses.field(default_factory=set)
     unresolved: set = dataclasses.field(default_factory=set)
+    # The commit whose references are in refs. None: they were not looked up; "": not all of them could be.
+    scanned_commit: str | None = None
     stored_bytes: int = 0
-    fsck_error: str = ""
-    scanned_commit: str = ""
+    pulled_push: str | None = None
     warning: str = ""
-    meta: dict = dataclasses.field(default_factory=dict)
+
+
+# --- Pace and order ------------------------------------------------------------------------------------
+class Pace:
+    """A steady rhythm towards one host, whoever asks: turn() returns when the next request may go out."""
+
+    def __init__(self, per_minute: float):
+        self.gap = 60 / per_minute if per_minute else 0.0
+        self.lock = threading.Lock()
+        self.free_at = 0.0
+
+    def turn(self) -> None:
+        while True:
+            with self.lock:
+                left = self.free_at - time.monotonic()
+                if left <= 0:
+                    self.free_at = time.monotonic() + self.gap
+                    return
+            time.sleep(min(left, 30))
+
+    def pause(self, seconds: float) -> None:
+        with self.lock:
+            self.free_at = max(self.free_at, time.monotonic() + seconds)
+
+
+class Queue:
+    """The repositories that are due, the most wanted first. One is in it, or being worked on, only once."""
+
+    def __init__(self):
+        self.heap: list[tuple] = []
+        self.ids: set[str] = set()
+
+    def __len__(self) -> int:
+        return len(self.heap)
+
+    def add(self, order: tuple, rid: str) -> None:
+        if rid not in self.ids:
+            self.ids.add(rid)
+            heapq.heappush(self.heap, (order, rid))
+
+    def pop(self) -> tuple[tuple, str]:
+        return heapq.heappop(self.heap)
+
+    def put_back(self, order: tuple, rid: str) -> None:
+        heapq.heappush(self.heap, (order, rid))
+
+    def finished(self, rid: str) -> None:
+        self.ids.discard(rid)
 
 
 # --- The engine ----------------------------------------------------------------------------------------
 class Engine:
+    # What GitHub is asked about a repository the mirror does not have yet, and about one it has.
+    ASK_NEW = "nameWithOwner pushedAt diskUsage isPrivate description defaultBranchRef{name}"
+    ASK_KNOWN = "nameWithOwner pushedAt"
+    THROTTLED = re.compile(r"error: 429|http 429|too many requests|rate limit", re.I)
+    LEAVE_ALONE = 900    # seconds a host that says so is not asked for anything
+
     def __init__(self, cfg: dict, dry: bool = False):
         self.cfg = cfg
         self.dry = dry
         self.state_dir = Path(cfg["state_dir"])
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.work = self.state_dir / "work"
         self.state = State(self.state_dir / "state.sqlite3")
         self.gh = GitHub(read_secret("github-token", cfg["github_token_file"]), self.state_dir / "gh")
         self.gl = None if dry else GitLab(cfg["gitlab_url"], read_secret("gitlab-token", cfg["gitlab_token_file"]), cfg["gitlab_ca_file"])
+        self.fetcher = GitLabFetch(cfg["fetch_socket"])
         self.deps = DepsDev(cfg["deps_dev_url"], self.state, int(cfg["deps_cache_days"]), cfg["galaxy_url"])
         self.groups: dict[str, int] = {}
         self.group_lock = threading.Lock()
+        self.paces: dict[str, Pace] = {}
+        self.pace_lock = threading.Lock()
         self.stats = {k: 0 for k in REPORT_COUNTS}
         self.skipped: list[str] = []
         self.failures: list[str] = []
-        self.corrupt: list[str] = []
         self.warnings: list[str] = []
-        self.week = dt.date.today().isocalendar()[1]
+        self.unhealthy: list[str] = []
         self.login = ""
-        self.halt_new = False
 
     # Seed (S1, S2) ---------------------------------------------------------------------------------
-    def seed(self) -> dict[str, tuple[int, int | None, list[tuple[str, str]]]]:
-        """id -> (tier, upstream size KB, [(reason kind, via)]) for the three seed sets."""
+    def seed(self) -> dict[str, dict]:
+        """The seed as GitHub lists it now: id -> its tier, the reasons, and what the listing says of it."""
         status, _headers, user = self.gh.api("user")
         if status != 200 or not isinstance(user, dict):
             raise RunError(f"gh api user: HTTP {status}")
         self.login = user["login"]
-        seed: dict[str, tuple[int, int | None, list]] = {}
+        seed: dict[str, dict] = {}
 
         def add(item: dict, tier: int, kind: str, via: str) -> None:
             rid = canonical("github.com", *item["full_name"].split("/", 1))
             if not rid:
                 return
-            old = seed.get(rid)
-            reasons = (old[2] if old else []) + [(kind, via)]
-            seed[rid] = (min(tier, old[0]) if old else tier, item.get("size"), reasons)
+            entry = seed.setdefault(rid, {"tier": tier, "reasons": [], "columns": {
+                "upstream_kb": item.get("size"), "pushed_at": item.get("pushed_at"), "private": int(bool(item.get("private"))),
+                "default_branch": item.get("default_branch"), "description": item.get("description") or ""}})
+            entry["tier"] = min(entry["tier"], tier)
+            entry["reasons"].append((kind, via))
 
         for item in self.gh.pages("user/repos?affiliation=owner&visibility=all"):
             add(item, TIER_OWNED, "owned", self.login)
@@ -1237,34 +1428,130 @@ class Engine:
                         add(item, TIER_FOLLOWED, kind, followed)
                 except HTTPStatusError as err:
                     # One suspended or renamed account does not stop the run; what is mirrored from it stays.
-                    self.warnings.append(f"{followed}: {err}")
-                    log(f"seed: {followed}: {err}")
-        log(f"seed: {len(seed)} repositories from {self.login}, its organisations, its stars, and the repositories and "
-            "stars of the accounts it follows")
+                    self.warn(f"{followed}: {err}")
         return seed
 
+    def warn(self, text: str) -> None:
+        if text not in self.warnings:
+            self.warnings.append(text)
+            log(f"warning: {text}")
+
+    def store_seed(self, seed: dict[str, dict]) -> None:
+        stamp = now()
+        with self.state.transaction():
+            for row in self.state.q("SELECT id, project_id FROM repos WHERE status = 'excluded'"):
+                if not glob_match(row["id"], self.cfg["exclude"]):
+                    self.state.update(row["id"], status="current" if row["project_id"] else "pending")
+            for rid, entry in seed.items():
+                self.state.add_repo(rid, entry["tier"], 0)
+                row = self.state.repo(rid)
+                columns = dict(entry["columns"], checked_at=stamp)
+                if row["status"] in ("renamed", "upstream-gone", "access-lost"):
+                    # GitHub lists it: it is back, or its old name was given to another repository.
+                    self.state.x("DELETE FROM redirects WHERE alias = ?", (rid,))
+                    columns |= {"status": "current" if row["project_id"] else "pending", "renamed_to": None}
+                if glob_match(rid, self.cfg["exclude"]):
+                    columns["status"] = "excluded"
+                self.state.update(rid, **columns)
+                for kind, via in entry["reasons"]:
+                    self.state.reason(rid, kind, via, 0)
+            for pattern in self.cfg["include"]:
+                if "*" not in pattern and pattern.count("/") >= 2:
+                    rid = self.state.resolve_alias(pattern.lower())
+                    self.state.add_repo(rid, TIER_INCLUDE, 0)
+                    self.state.reason(rid, "include", "include list", 0)
+
+    # What is new (W1) --------------------------------------------------------------------------------
+    def refresh(self) -> list[tuple[tuple, str]]:
+        """Ask GitHub what is new, and return everything that is due. The seed's listings say when each of its
+        repositories was last pushed to; what the mirror has beyond the seed is asked about a hundred at a time. So a
+        change costs a fetch, and no change costs next to nothing."""
+        seed = self.seed()
+        self.store_seed(seed)
+        known = [row["id"] for row in self.state.q(
+            "SELECT id FROM repos WHERE id LIKE 'github.com/%' AND last_ok IS NOT NULL AND status NOT IN ('renamed', 'excluded') ORDER BY id")
+            if row["id"] not in seed]
+        self.ask(known, self.ASK_KNOWN)
+        # A push may have come with another default branch.
+        moved = [row["id"] for rid in known if (row := self.state.repo(rid))["pushed_at"] != row["pulled_push"]]
+        self.ask(moved, self.ASK_NEW)
+        due = self.due()
+        log(f"github: {len(seed)} repositories in the seed, {len(known)} others asked about; {len(due)} to fetch")
+        return due
+
+    def ask(self, ids: list[str], fields: str) -> tuple[set[str], dict[str, str]]:
+        """Ask GitHub about these repositories and record the answers. Returns the ones to go on with, and the new
+        name of each that was renamed."""
+        there: set[str] = set()
+        renamed: dict[str, str] = {}
+        for start in range(0, len(ids), GitHub.BATCH):
+            chunk = ids[start:start + GitHub.BATCH]
+            answers = self.gh.lookup(chunk, fields)
+            with self.state.transaction():
+                for rid in chunk:
+                    self._answered(rid, rid in answers, answers.get(rid), there, renamed)
+        return there, renamed
+
+    def _answered(self, rid: str, answered: bool, item: dict | None, there: set, renamed: dict) -> None:
+        row = self.state.repo(rid)
+        back = {"status": "current" if row["project_id"] else "pending"} if row["status"] in ("upstream-gone", "access-lost") else {}
+        if not answered:
+            # Not readable this way (an organisation that refuses the token's kind): the fetch will tell.
+            self.state.update(rid, checked_at=now(), **back)
+            there.add(rid)
+            return
+        if item is None:
+            self.record(Result(rid, self.classify_missing(row), error="GitHub knows no repository of that name"))
+            self.state.update(rid, checked_at=now())
+            return
+        columns = {"pushed_at": item.get("pushedAt"), "checked_at": now()}
+        if "diskUsage" in item:
+            columns |= {"upstream_kb": item.get("diskUsage"), "private": int(bool(item.get("isPrivate"))),
+                        "description": item.get("description") or "",
+                        "default_branch": (item.get("defaultBranchRef") or {}).get("name")}
+        name = canonical("github.com", *item["nameWithOwner"].split("/", 1))
+        if name and name != rid:
+            self.record(Result(rid, "renamed", canonical=name))
+            self.state.update(name, **columns)
+            renamed[rid] = name
+            return
+        self.state.update(rid, **columns, **back)
+        there.add(rid)
+
+    def due(self) -> list[tuple[tuple, str]]:
+        """Every repository there is something to do about, with its place in the order."""
+        room = self.room()
+        long_ago = ago(days=float(self.cfg["deps_cache_days"]))
+        return [(self.place(row), row["id"])
+                for row in self.state.q("SELECT * FROM repos WHERE status NOT IN ('renamed', 'excluded')") if self.is_due(row, room, long_ago)]
+
+    @staticmethod
+    def place(row) -> tuple:
+        """Where a repository stands in the queue: by tier, then depth, then size, the smallest first. A few giants
+        take up most of any pool, so a disk that does not hold all of it holds nearly all of the repositories this way.
+        One GitHub was never asked about comes before the others of its kind: asking is how its size is learned."""
+        return row["tier"], row["depth"], int(row["upstream_kb"] or 0) if row["checked_at"] else -1
+
+    def is_due(self, row, room: float, long_ago: str) -> bool:
+        limit = int(self.cfg["reference_depth"])
+        github = row["id"].startswith("github.com/")
+        if row["status"] in ("upstream-gone", "access-lost"):
+            # GitHub says itself when one that is mirrored is back; any other is looked for once in a while.
+            return not (github and row["last_ok"]) and (row["last_attempt"] or "") < long_ago
+        if not row["last_ok"]:
+            if limit and row["depth"] > limit:
+                return False
+            return not row["status"].startswith("skipped") or not self.fits(row["id"], int(row["upstream_kb"] or 0) * 1024, room)
+        if row["fail_runs"] or not (github and row["pushed_at"]):
+            return True    # it failed last time, or only a fetch tells whether it changed
+        # A push the mirror does not have, or names that were never looked up to the end: an index was down, or the
+        # repository has only now joined the seed.
+        return row["pushed_at"] != row["pulled_push"] or self.follows(row) and not row["scanned_commit"]
+
     # One repository ---------------------------------------------------------------------------------
-    def git_env(self) -> dict:
-        gl_url = self.cfg["gitlab_url"].rstrip("/") + "/"
-        auth = base64.b64encode(f"mirror-bot:{self.gl.token}".encode()).decode()
-        pairs = [
-            (f"http.{gl_url}.extraHeader", f"Authorization: Basic {auth}"),
-            ("credential.https://github.com.helper", ""),
-            ("credential.https://github.com.helper", "!gh auth git-credential"),
-            # A host that stops sending does not hold a worker for the whole timeout.
-            ("http.lowSpeedLimit", "1000"),
-            ("http.lowSpeedTime", "300"),
-            ("core.askPass", "true"),
-            ("protocol.file.allow", "never"),
-        ]
-        if self.cfg["gitlab_ca_file"]:
-            pairs.append((f"http.{gl_url}.sslCAInfo", self.cfg["gitlab_ca_file"]))
-        env = dict(self.gh.env, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1", GIT_CONFIG_NOSYSTEM="1",
-                   HOME=str(self.state_dir), GIT_CONFIG_COUNT=str(len(pairs)))
-        for i, (key, value) in enumerate(pairs):
-            env[f"GIT_CONFIG_KEY_{i}"] = key
-            env[f"GIT_CONFIG_VALUE_{i}"] = value
-        return env
+    def pace(self, host: str) -> Pace:
+        with self.pace_lock:
+            return self.paces.setdefault(host, Pace(float(self.cfg["requests_per_minute"])))
 
     def github_meta(self, rid: str) -> tuple[int, dict]:
         owner, name = rid.split("/", 2)[1:]
@@ -1275,228 +1562,138 @@ class Engine:
         return "access-lost" if row and row["private"] else "upstream-gone"
 
     def mirror_one(self, rid: str) -> Result:
-        last = ""
-        for attempt in range(int(self.cfg["attempts"])):
-            if attempt:
-                time.sleep(min(30 * 2 ** (attempt - 1), 600))
+        """Have GitLab fetch one repository, trying `attempts` times. Being throttled does not count as a try."""
+        attempt = throttled = 0
+        while True:
             try:
                 return self._mirror_one(rid)
-            except subprocess.TimeoutExpired:
-                last = "timed out"
+            except Throttled as err:
+                throttled += 1
+                if throttled <= 20:    # the host's pace holds the next try back
+                    continue
+                last = str(err)
             except HTTPStatusError as err:
                 last = str(err)
             except RunError:
                 raise
             except Exception as err:  # noqa: BLE001 - whatever one repository does, the run goes on
                 last = f"{type(err).__name__}: {err}"
-        return Result(rid, "failing", error=printable(last[-600:]))
+            attempt += 1
+            if attempt >= int(self.cfg["attempts"]):
+                return Result(rid, "failing", error=printable(last[-600:]))
+            time.sleep(min(30 * 2 ** (attempt - 1), 600))
 
     def _mirror_one(self, rid: str) -> Result:
         row = self.state.repo(rid)
         host = rid.split("/", 1)[0]
         url = upstream_url(rid)
-        meta: dict = {}
-        default_branch = row["default_branch"] if row else None
-        new = not (row and row["project_id"])
-        gl_path = row["gitlab_path"] if row and row["gitlab_path"] else gitlab_path(self.cfg["group"], rid)
-        if new:
-            # A project already in GitLab (state lost, or a run cut off after the create) is fetched
-            # first like any mirrored one, so its history and backup tags survive the force push.
-            existing = self.gl.project(gl_path)
-            if existing:
-                self.state.update(rid, gitlab_path=gl_path, project_id=existing["id"])
-                row = self.state.repo(rid)
-                new = False
-        # Until a repository has been mirrored once, GitHub is asked about it first.
-        first = new or not row["last_ok"]
-        if host == "github.com" and first:
+        project_id = row["project_id"]
+        path = row["gitlab_path"] or gitlab_path(self.cfg["group"], rid)
+        if not project_id:
+            if host != "github.com":
+                # A link to another host is often dead: a project is made only for one that can be read.
+                self.pace(host).turn()
+                found = self.fetcher.ask("exists", url=url)
+                if not found.get("exists"):
+                    return Result(rid, "upstream-gone", error=found.get("why") or found.get("error") or "no repository can be read there")
+            project_id = self.ensure_project(path, rid, row["description"] or "")["id"]
+            self.state.update(rid, gitlab_path=path, project_id=project_id)
+        self.pace(host).turn()
+        answer = self.fetcher.ask("fetch", project_id=project_id, url=url, lfs=bool(self.cfg["lfs"]),
+                                  default_branch=row["default_branch"] if host == "github.com" else None,
+                                  backup_skip_branches=self.cfg["backup_skip_branches"])
+        if not answer.get("ok"):
+            if answer.get("gone"):
+                # Someone deleted the project in GitLab: the next try makes it anew.
+                self.state.update(rid, project_id=None, last_ok=None, scanned_commit=None)
+                raise RuntimeError("its project was deleted in GitLab")
+            return self.not_fetched(rid, row, answer.get("error") or "GitLab gave no reason")
+        done = Result(rid, "current", pulled_push=row["pushed_at"], added=not row["last_ok"], changed=answer["moved"] > 0,
+                      stored_bytes=answer["bytes"], warning="; ".join(answer["warnings"]))
+        if answer["empty"]:
+            done.warning = "the upstream repository is empty"
+        self.names(done, row, path, url, answer["default_branch"], answer["commit"])
+        if glob_match(rid, self.cfg["release_include"]) and host == "github.com":
+            self.releases(rid, project_id)
+        return done
+
+    def not_fetched(self, rid: str, row, said: str) -> Result:
+        """What it means that GitLab could not fetch: the upstream is gone, renamed, or asks for patience. Anything
+        else is raised, and tried again."""
+        host = rid.split("/", 1)[0]
+        if self.THROTTLED.search(said):
+            self.pace(host).pause(self.LEAVE_ALONE)
+            log(f"{host}: asks for fewer requests; leaving it alone for 15 minutes")
+            raise Throttled(f"{host} keeps asking for fewer requests")
+        if host == "github.com":
             status, meta = self.github_meta(rid)
-            if status in (404, 451) or status == 403 and "block" in meta:
-                return Result(rid, "upstream-gone", error=f"GitHub answers HTTP {status} (a dead or taken-down reference)")
+            if status == 404:
+                return Result(rid, self.classify_missing(row), error="GitHub knows no repository of that name")
+            if status == 451 or status == 403 and "block" in meta:
+                return Result(rid, "upstream-gone", error=f"taken down by GitHub (HTTP {status})")
             if status == 403:
-                # An organisation may refuse fine-grained tokens in the API, for its public repositories too.
-                # Git asks for no token there, so the clone goes ahead without what the API would have said.
-                meta = {}
-            elif status != 200:
-                raise RuntimeError(f"GitHub answered HTTP {status} for {rid}")
-            canon = canonical("github.com", *meta["full_name"].split("/", 1)) if meta else None
-            if canon and canon != rid:
-                return Result(rid, "renamed", canonical=canon, meta=meta)
-            default_branch = meta.get("default_branch") or default_branch
-            skip = self.fits(rid, int(meta.get("size") or 0) * 1024) if new else ""
-            if skip:
-                return Result(rid, skip, error=f"{human(int(meta.get('size') or 0) * 1024)} as GitHub reports it", meta=meta)
+                raise RuntimeError(f"GitHub refuses the token for this repository: {meta.get('message', '')}")
+            name = canonical("github.com", *meta["full_name"].split("/", 1)) if status == 200 else None
+            if name and name != rid:
+                return Result(rid, "renamed", canonical=name)
+        elif row["last_ok"] and re.search(r"not found|does not exist|doesn't exist|could not read username", said, re.I):
+            return Result(rid, "upstream-gone", error=said[-300:])
+        raise RuntimeError(said)
+
+    def ensure_project(self, path: str, rid: str, description: str) -> dict:
+        project = self.gl.project(path)
+        if project:
+            return project
+        namespace = self.gl.group(path.rsplit("/", 1)[0], self.groups, self.group_lock)
+        return self.gl.create_project(path, namespace, f"Read-only mirror of {upstream_url(rid)}. {description}")
+
+    def names(self, done: Result, row, path: str, url: str, branch: str, commit: str) -> None:
+        """Look up what the repository names at its default branch (D1), when it is near enough to the seed and that
+        branch moved since the last look. The files are read from GitLab: the tip only, and no file too large to be
+        looked into."""
+        if not self.follows(row):
+            return
+        if not commit or commit == row["scanned_commit"]:
+            done.scanned_commit = commit or "none"
+            return
         env = self.git_env()
-        if host != "github.com" and new:
-            # A link to another host is often dead: one quick look decides, before any clone and any retry.
-            try:
-                probe = git(["ls-remote", "--symref", url, "HEAD"], None, env, check=False, timeout=90)
-                dead = probe.stderr.strip()[-300:] if probe.returncode != 0 else ""
-            except subprocess.TimeoutExpired:
-                dead = "no answer within 90 seconds"
-            if dead:
-                return Result(rid, "upstream-gone", error=f"not a readable git repository: {dead}")
-        work_root = self.state_dir / "work"
-        work_root.mkdir(exist_ok=True)
-        git_dir = work_root / (hashlib.sha256(rid.encode()).hexdigest()[:20] + ".git")
+        git_dir = self.work / hashlib.sha256(done.rid.encode()).hexdigest()[:20]
+        shutil.rmtree(git_dir, ignore_errors=True)
         try:
-            if not git_dir.exists():
-                git(["init", "--bare", "--quiet", str(git_dir)], None, env)
-            gl_url = f"{self.cfg['gitlab_url'].rstrip('/')}/{gl_path}.git"
-            fsck_error = ""
-            if not new:
-                git(["fetch", "--quiet", "--no-tags", gl_url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"], git_dir, env)
-                if int(hashlib.sha256(rid.encode()).hexdigest(), 16) % max(int(self.cfg["fsck_period_weeks"]), 1) == self.week % max(
-                        int(self.cfg["fsck_period_weeks"]), 1):
-                    fsck = git(["fsck", "--no-dangling", "--no-progress"], git_dir, env, check=False)
-                    if fsck.returncode != 0:
-                        fsck_error = fsck.stderr.strip()[-400:] or "git fsck failed"
-            before = refs_of(git_dir, env, "refs/")
-            fetched = git(["fetch", "--quiet", "--no-tags", "--prune", url,
-                           "+refs/heads/*:refs/up/heads/*", "+refs/tags/*:refs/up/tags/*"], git_dir, env, check=False)
-            if fetched.returncode != 0:
-                if host == "github.com":
-                    status, meta = self.github_meta(rid)
-                    if status == 451:
-                        return Result(rid, "upstream-gone", error="taken down upstream (HTTP 451)")
-                    if status == 404:
-                        return Result(rid, self.classify_missing(row), error=fetched.stderr.strip()[-300:])
-                    canon = canonical("github.com", *meta["full_name"].split("/", 1)) if status == 200 else None
-                    if canon and canon != rid:
-                        return Result(rid, "renamed", canonical=canon, meta=meta)
-                elif "not found" in fetched.stderr.lower() or "repository" in fetched.stderr.lower() and "exist" in fetched.stderr.lower():
-                    return Result(rid, "upstream-gone" if not new else "pending", error=fetched.stderr.strip()[-300:])
-                raise RuntimeError(f"git fetch {url}: {fetched.stderr.strip()[-400:]}")
-            if not default_branch:
-                sym = git(["ls-remote", "--symref", url, "HEAD"], git_dir, env, check=False).stdout
-                m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD", sym, re.M)
-                default_branch = m[1] if m else None
-            upstream = refs_of(git_dir, env, "refs/up/")
-            if not upstream:
-                return Result(rid, "pending" if new else "current", error="the upstream repository is empty")
-            changed, replaced = self._apply(git_dir, env, before, upstream)
-            for ref in upstream:
-                git(["update-ref", "-d", ref], git_dir, env)
-            if new:
-                size = sum(f.stat().st_size for f in git_dir.rglob("*") if f.is_file())
-                skip = self.fits(rid, size)
-                if skip:
-                    return Result(rid, skip, error=f"{human(size)} after the clone")
-                project = self.ensure_project(gl_path, rid, meta)
-            else:
-                project = {"id": row["project_id"]}
-            # LFS objects go first: GitLab refuses a push whose LFS pointers have no object.
-            warning = ""
-            if self.cfg["lfs"] and shutil.which("git-lfs") and default_branch and (changed or first):
-                warning = self._lfs(git_dir, env, url, gl_url, default_branch)
-            if changed or first:
-                self._push(git_dir, env, gl_url, project["id"], replaced)
-            if default_branch and first:
-                self.gl.call("PUT", f"/projects/{project['id']}", {"default_branch": default_branch})
-            refs: set[str] = set()
-            unresolved: set[str] = set()
-            commit = refs_of(git_dir, env, f"refs/heads/{default_branch}").get(f"refs/heads/{default_branch}") if default_branch else None
-            scanned = ""
-            row = self.state.repo(rid) or row
-            if commit and self.follows(row["depth"] if row else 0) and (row is None or row["scanned_commit"] != commit):
-                refs, pkgs = scan_tree(git_dir, env, commit, url, int(self.cfg["max_scan_file_kb"]) * 1024,
-                                       int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
-                found, unresolved, complete = self.deps.resolve_all(pkgs)
-                refs |= found
-                refs.discard(rid)
-                scanned = commit if complete else ""
-            if glob_match(rid, self.cfg["release_include"]) and host == "github.com":
-                self._releases(rid, project["id"])
-            stats = (self.gl.project(gl_path) or {}).get("statistics") or {}
-            stored = int(stats.get("repository_size", 0)) + int(stats.get("lfs_objects_size", 0))
-            if not stored:
-                stored = sum(f.stat().st_size for f in git_dir.rglob("*") if f.is_file())
-            res = Result(rid, "current", added=new, changed=changed, refs=refs, unresolved=unresolved,
-                         stored_bytes=stored, fsck_error=fsck_error, scanned_commit=scanned, warning=warning, meta=meta)
-            self.state.update(rid, gitlab_path=gl_path, project_id=project["id"], default_branch=default_branch,
-                              private=int(bool(meta.get("private", row["private"] if row else 0))),
-                              upstream_kb=meta.get("size", row["upstream_kb"] if row else None))
-            return res
+            # git's newer format names objects with 64 digits instead of 40; a repository is one or the other.
+            git(["init", "--bare", "--quiet", f"--object-format={'sha256' if len(commit) == 64 else 'sha1'}", str(git_dir)], None, env)
+            git(["remote", "add", "mirror", f"{self.cfg['gitlab_url'].rstrip('/')}/{path}.git"], git_dir, env)
+            git(["fetch", "--quiet", "--no-tags", "--depth=1", f"--filter=blob:limit={int(self.cfg['max_manifest_kb'])}k", "mirror",
+                 f"+refs/heads/{branch}:refs/heads/tip"], git_dir, env)
+            refs, pkgs = scan_tree(git_dir, env, "refs/heads/tip", url, int(self.cfg["max_scan_file_kb"]) * 1024,
+                                   int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
         finally:
-            if not self.cfg["keep_work_clones"]:
-                shutil.rmtree(git_dir, ignore_errors=True)
+            shutil.rmtree(git_dir, ignore_errors=True)
+        found, done.unresolved, complete = self.deps.resolve_all(pkgs)
+        done.refs = (refs | found) - {done.rid}
+        done.scanned_commit = commit if complete else ""
 
-    def follows(self, depth: int) -> bool:
-        """Whether what a repository at this depth names joins the pool (reference_depth; 0: always)."""
+    def git_env(self) -> dict:
+        """For reading from GitLab, the only host this program runs git against. It gets no token for GitHub."""
+        base = self.cfg["gitlab_url"].rstrip("/") + "/"
+        pairs = [(f"http.{base}.extraHeader", "Authorization: Basic " + base64.b64encode(f"mirror-bot:{self.gl.token}".encode()).decode()),
+                 ("gc.auto", "0"), ("maintenance.auto", "false"), ("core.fsync", "none"), ("core.askPass", "true")]
+        if self.cfg["gitlab_ca_file"]:
+            pairs.append((f"http.{base}.sslCAInfo", self.cfg["gitlab_ca_file"]))
+        env = dict(self.gh.env, GH_TOKEN="", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1",
+                   HOME=str(self.state_dir), GIT_CONFIG_COUNT=str(len(pairs)))
+        for i, (key, value) in enumerate(pairs):
+            env[f"GIT_CONFIG_KEY_{i}"] = key
+            env[f"GIT_CONFIG_VALUE_{i}"] = value
+        return env
+
+    def follows(self, row) -> bool:
+        """Whether what a repository names joins the pool: it is near enough to the seed (reference_depth; 0: always),
+        and not one that is mirrored for itself alone (reference_ignore_sources)."""
         limit = int(self.cfg["reference_depth"])
-        return not limit or depth < limit
+        return (not limit or row["depth"] < limit) and not glob_match(row["id"], self.cfg["reference_ignore_sources"])
 
-    def _apply(self, git_dir: Path, env: dict, before: dict, upstream: dict) -> tuple[bool, list[str]]:
-        """Move local branches and tags to the upstream tips (M1), never dropping one, and keep every
-        overwritten tip as a mirror-backup/<UTC time>/<heads|tags>/<name> tag (M3). Git cannot hold both a
-        and a/b, so when upstream replaces one with the other the old name lives on as its backup tag only;
-        those names are returned, for the push to delete."""
-        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        changed = False
-        wanted = {f"refs/{ref[len('refs/up/'):]}" for ref in upstream}
-        parents = {ref[:i] for ref in wanted for i, char in enumerate(ref) if char == "/"}
-        replaced = []
-        for ref, old in before.items():
-            if not ref.startswith(("refs/heads/", "refs/tags/")) or ref in wanted or ref.startswith("refs/tags/mirror-backup/"):
-                continue
-            segments = ref.split("/")
-            if ref in parents or any("/".join(segments[:n]) in wanted for n in range(3, len(segments))):
-                git(["update-ref", f"refs/tags/mirror-backup/{stamp}/{ref[len('refs/'):]}", old], git_dir, env)
-                git(["update-ref", "-d", ref], git_dir, env)
-                replaced.append(ref)
-                changed = True
-        for up_ref, new in upstream.items():
-            kind, name = up_ref[len("refs/up/"):].split("/", 1)
-            local = f"refs/{kind}/{name}"
-            old = before.get(local)
-            if old == new:
-                continue
-            changed = True
-            if old:
-                ff = kind == "heads" and git(["merge-base", "--is-ancestor", old, new], git_dir, env, check=False).returncode == 0
-                if not ff:
-                    git(["update-ref", f"refs/tags/mirror-backup/{stamp}/{kind}/{name}", old], git_dir, env)
-            git(["update-ref", local, new], git_dir, env)
-        return changed, replaced
-
-    def _push(self, git_dir: Path, env: dict, gl_url: str, project_id: int, replaced: list[str]) -> None:
-        if replaced:
-            # Their backup tags first, so no moment exists at which GitLab holds neither.
-            git(["push", "--quiet", "--force", gl_url, "refs/tags/mirror-backup/*:refs/tags/mirror-backup/*"], git_dir, env)
-            git(["push", "--quiet", gl_url, *[f":{ref}" for ref in replaced]], git_dir, env)
-        args = ["push", "--quiet", "--force", gl_url, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"]
-        pushed = git(args, git_dir, env, check=False)
-        if pushed.returncode != 0 and "protected" in pushed.stderr.lower():
-            _status, branches = self.gl.call("GET", f"/projects/{project_id}/protected_branches")
-            for branch in branches or []:
-                self.gl.call("PATCH", f"/projects/{project_id}/protected_branches/{GitLab.enc(branch['name'])}",
-                             {"allow_force_push": True})
-            pushed = git(args, git_dir, env, check=False)
-        if pushed.returncode != 0 and "lfs objects are missing" in pushed.stderr.lower():
-            # Upstream itself has lost LFS objects its history points at. The history is what matters:
-            # push it with the project's LFS check off, then turn LFS on again for the objects there are.
-            self.gl.call("PUT", f"/projects/{project_id}", {"lfs_enabled": False})
-            try:
-                pushed = git(args, git_dir, env, check=False)
-            finally:
-                self.gl.call("PUT", f"/projects/{project_id}", {"lfs_enabled": True})
-        if pushed.returncode != 0:
-            raise RuntimeError(f"git push to GitLab: {pushed.stderr.strip()[-400:]}")
-
-    def _lfs(self, git_dir: Path, env: dict, url: str, gl_url: str, branch: str) -> str:
-        """Copy the LFS objects; what went wrong, or ''. Missing objects (an owner's LFS quota is spent, a file
-        was removed) are reported, never a reason to leave the git history out."""
-        attrs = git(["show", f"refs/heads/{branch}:.gitattributes"], git_dir, env, check=False).stdout
-        if "filter=lfs" not in attrs:
-            return ""
-        problems = []
-        for args in (["lfs", "fetch", "--all", url], ["lfs", "push", "--all", gl_url]):
-            done = git(args, git_dir, env, check=False)
-            if done.returncode != 0:
-                problems.append(f"git {args[0]} {args[1]}: {done.stderr.strip()[-300:]}")
-        return "; ".join(problems)
-
-    def _releases(self, rid: str, project_id: int) -> None:
+    def releases(self, rid: str, project_id: int) -> None:
         """Release files of an include-listed repository (M7), as GitLab generic packages."""
         owner, name = rid.split("/", 2)[1:]
         done = {r["tag"] for r in self.state.q("SELECT tag FROM releases WHERE repo = ?", (rid,))}
@@ -1506,123 +1703,133 @@ class Engine:
                 continue
             version = re.sub(r"[^A-Za-z0-9._+-]", "-", tag)
             with tempfile.TemporaryDirectory(dir=self.state_dir) as tmp:
+                self.pace("github.com").turn()
                 proc = subprocess.run(["gh", "release", "download", tag, "-R", f"{owner}/{name}", "-D", tmp],
                                       env=self.gh.env, capture_output=True, text=True, check=False)
                 if proc.returncode != 0:
                     raise RuntimeError(f"gh release download {tag}: {proc.stderr.strip()[-300:]}")
                 for asset in sorted(Path(tmp).iterdir()):
                     target = f"{self.gl.base}/projects/{project_id}/packages/generic/release/{version}/{urllib.parse.quote(asset.name)}"
-                    req = urllib.request.Request(target, data=asset.read_bytes(), method="PUT", headers={"PRIVATE-TOKEN": self.gl.token})
-                    with urllib.request.urlopen(req, context=self.gl.ctx, timeout=3600):
-                        pass
+                    with open(asset, "rb") as content:
+                        req = urllib.request.Request(target, data=content, method="PUT", headers={
+                            "PRIVATE-TOKEN": self.gl.token, "Content-Length": str(asset.stat().st_size)})
+                        with urllib.request.urlopen(req, context=self.gl.ctx, timeout=3600):
+                            pass
             self.state.x("INSERT OR IGNORE INTO releases (repo, tag) VALUES (?, ?)", (rid, tag))
 
-    def ensure_project(self, gl_path: str, rid: str, meta: dict) -> dict:
-        project = self.gl.project(gl_path)
-        if project:
-            return project
-        namespace = gl_path.rsplit("/", 1)[0]
-        ns_id = self.gl.group(namespace, self.groups, self.group_lock)
-        desc = f"Read-only mirror of {upstream_url(rid)}. " + (meta.get("description") or "")
-        return self.gl.create_project(gl_path, ns_id, desc)
+    # Storage (ST2, ST4, ST6) ----------------------------------------------------------------------------
+    def room(self) -> float:
+        """The bytes new repositories may still take: what the disk has free above the reserve (room for git to
+        repack), and what is left of the budget when there is one."""
+        disk = shutil.disk_usage(self.cfg["storage_path"])
+        room = disk.free - disk.total * float(self.cfg["free_reserve_percent"]) / 100
+        budget = float(self.cfg["budget_gb"]) * 2 ** 30
+        return min(room, budget - self.state.stored_total()) if budget else room
 
-    # Budget (ST2, ST4, ST6) ---------------------------------------------------------------------------
-    def fits(self, rid: str, size: int) -> str:
-        """'' when a new repository of this size may be added, else the status that skips it. The
-        include list always fits; the per-repository limit has its own allow list; the budget and
-        the free-space reserve (room for git repacking) stop new repositories, never updates."""
+    def fits(self, rid: str, size: int, room: float | None = None) -> str:
+        """'' when a new repository of this size may be added, else the status that skips it. The include list always
+        fits, the per-repository limit has its own allow list, and what is mirrored already is always updated."""
         if glob_match(rid, self.cfg["include"]):
             return ""
         limit = float(self.cfg["max_repo_gb"]) * 2 ** 30
         if limit and size > limit and not glob_match(rid, self.cfg["size_allow"]):
             return "skipped-size"
-        if self.halt_new:
-            return "skipped-budget"
-        budget = float(self.cfg["budget_gb"]) * 2 ** 30
-        if budget and self.state.stored_total() + size > budget:
-            return "skipped-budget"
-        disk = shutil.disk_usage(self.cfg["storage_path"])
-        if disk.free - size <= disk.total * float(self.cfg["free_reserve_percent"]) / 100:
-            return "skipped-budget"
-        return ""
+        return "skipped-budget" if size >= (self.room() if room is None else room) else ""
 
     def disk_check(self) -> None:
         disk = shutil.disk_usage(self.cfg["storage_path"])
-        reserve = disk.total * float(self.cfg["free_reserve_percent"]) / 100
-        if disk.free < reserve and not self.halt_new:
-            self.halt_new = True
-            log(f"storage: {human(disk.free)} free is below the {self.cfg['free_reserve_percent']}% reserve; adding no new repositories")
-        if disk.free < reserve / 2:
+        if disk.free < disk.total * float(self.cfg["free_reserve_percent"]) / 200:
             raise RunError(f"storage: only {human(disk.free)} left on {self.cfg['storage_path']}; stopping before the disk fills")
 
     # The run (W1) ------------------------------------------------------------------------------------
     def tier_of_child(self, parent_tier: int, parent_depth: int) -> int:
         return TIER_OWNED_DEP if parent_tier == TIER_OWNED and parent_depth == 0 else TIER_DEEP
 
-    def enqueue_seed(self, seed: dict, heap: list) -> None:
-        for rid, (tier, size, reasons) in seed.items():
-            rid = self.state.resolve_alias(rid)
-            if glob_match(rid, self.cfg["exclude"]):
-                self.state.add_repo(rid, tier, 0)
+    def unasked(self, row) -> bool:
+        """Whether GitHub is to be asked about a repository before GitLab is told to fetch it."""
+        return row["id"].startswith("github.com/") and (not row["checked_at"] or row["status"] == "upstream-gone" and not row["last_ok"])
+
+    def ask_ahead(self, queue: Queue, order: tuple, rid: str) -> None:
+        """Ask GitHub about this repository and up to 99 others that wait behind it and were never asked about."""
+        batch, others = [(order, rid)], []
+        while queue and len(batch) < GitHub.BATCH and len(others) < GitHub.BATCH:
+            item = queue.pop()
+            row = self.state.repo(item[1])
+            (batch if row is not None and self.unasked(row) else others).append(item)
+        for item in others:
+            queue.put_back(*item)
+        there, renamed = self.ask([waiting for _order, waiting in batch], self.ASK_NEW)
+        for _order, waiting in batch:
+            if waiting in there:
+                queue.put_back(self.place(self.state.repo(waiting)), waiting)
+            else:
+                queue.finished(waiting)
+            if waiting in renamed:
+                queue.add(self.place(self.state.repo(renamed[waiting])), renamed[waiting])
+
+    def next(self, queue: Queue, large_running: bool) -> tuple[str, bool] | None:
+        """The next repository to fetch, and whether it is a large one: of those one is fetched at a time."""
+        held = []
+        chosen = None
+        while queue and chosen is None:
+            order, rid = queue.pop()
+            row = self.state.repo(rid)
+            if row is None or row["status"] in ("renamed", "excluded"):
+                queue.finished(rid)
+            elif glob_match(rid, self.cfg["exclude"]):
                 self.state.update(rid, status="excluded")
-                continue
-            self.state.add_repo(rid, tier, 0)
-            if size is not None:
-                self.state.update(rid, upstream_kb=size)
-            for kind, via in reasons:
-                self.state.reason(rid, kind, via, 0)
-        for pattern in self.cfg["include"]:
-            if "*" not in pattern and pattern.count("/") >= 2:
-                rid = self.state.resolve_alias(pattern.lower())
-                self.state.add_repo(rid, TIER_INCLUDE, 0)
-                self.state.reason(rid, "include", "include list", 0)
-        # M6: a run that was cut off and started again does not fetch what it already finished; a weekly
-        # run, a week after the last, fetches everything.
-        recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=float(self.cfg["skip_recent_hours"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
-        # A dead reference costs a request each time it is asked about: once in deps_cache_days is enough.
-        stale = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=float(self.cfg["deps_cache_days"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
-        for row in self.state.q("SELECT * FROM repos WHERE status NOT IN ('renamed', 'excluded')"):
-            if row["status"] == "upstream-gone" and not row["project_id"] and (row["last_attempt"] or "") >= stale:
-                continue
-            if row["depth"] and int(self.cfg["reference_depth"]) and row["depth"] > int(self.cfg["reference_depth"]) and not row["project_id"]:
-                continue
-            if row["status"] == "current" and row["last_ok"] and row["last_ok"] >= recent:
-                self.stats["unchanged"] += 1
-                continue
-            heapq.heappush(heap, (row["tier"], row["depth"], row["id"]))
+                queue.finished(rid)
+            elif self.unasked(row):
+                self.ask_ahead(queue, order, rid)
+            elif not row["last_ok"] and (skip := self.fits(rid, int(row["upstream_kb"] or 0) * 1024)):
+                self.record(Result(rid, skip, error=f"{human(int(row['upstream_kb'] or 0) * 1024)} as GitHub reports it"))
+                queue.finished(rid)
+            else:
+                large = int(row["upstream_kb"] or 0) > float(self.cfg["large_repo_gb"]) * 2 ** 20
+                if large and large_running:
+                    held.append((order, rid))
+                else:
+                    chosen = (rid, large)
+        for order, rid in held:
+            queue.put_back(order, rid)
+        return chosen
 
-    def process(self, heap: list) -> None:
-        """Mirror in priority order (tier, depth), recursing into what each repository names (D5)
-        until the queue is empty. Workers clone and scan; this thread owns the queue and the state."""
-        seen: set[str] = set()
-        running: dict[Future, str] = {}
-        with ThreadPoolExecutor(max_workers=max(int(self.cfg["concurrency"]), 1)) as pool:
-            while heap or running:
-                while heap and len(running) < max(int(self.cfg["concurrency"]), 1):
-                    rid = heapq.heappop(heap)[2]
-                    if rid in seen:
-                        continue
-                    seen.add(rid)
-                    row = self.state.repo(rid)
-                    if row is None or row["status"] in ("renamed", "excluded"):
-                        continue
-                    if glob_match(rid, self.cfg["exclude"]):
-                        self.state.update(rid, status="excluded")
-                        continue
-                    skip = "" if row["project_id"] or row["upstream_kb"] is None else self.fits(rid, int(row["upstream_kb"]) * 1024)
-                    if skip:
-                        self.record(Result(rid, skip, error=f"{human(int(row['upstream_kb']) * 1024)} as GitHub reports it"), heap)
-                        continue
+    def process(self, queue: Queue) -> None:
+        """Have everything in the queue fetched, the most wanted first, and with it what each repository turns out to
+        name that the mirror does not have."""
+        workers = max(int(self.cfg["concurrency"]), 1)
+        running: dict[Future, tuple[str, bool]] = {}
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            while True:
+                while len(running) < workers and (chosen := self.next(queue, any(large for _rid, large in running.values()))):
                     self.disk_check()
-                    running[pool.submit(self.mirror_one, rid)] = rid
+                    running[pool.submit(self.mirror_one, chosen[0])] = chosen
                 if not running:
-                    continue
-                done = wait(list(running), return_when=FIRST_COMPLETED).done
-                for fut in done:
-                    running.pop(fut)
-                    self.record(fut.result(), heap)
+                    return
+                for done in wait(running, return_when=FIRST_COMPLETED).done:
+                    queue.finished(running.pop(done)[0])
+                    for order, rid in self.record(done.result()):
+                        queue.add(order, rid)
+        finally:
+            # On a failure nothing that is still running is waited for: the unit's end takes it along.
+            pool.shutdown(wait=False, cancel_futures=True)
 
-    def record(self, res: Result, heap: list) -> None:
+    def note(self, rid: str, what: str, detail: str = "") -> None:
+        self.stats[what] += 1
+        self.state.x("INSERT INTO events (at, repo, what, detail) VALUES (?, ?, ?, ?)", (now(), rid, what, printable(detail)[:600]))
+        log(f"{rid}: {what}" + (f" ({detail})" if detail else ""))
+
+    def why(self, rid: str) -> str:
+        rows = self.state.q("SELECT kind, via FROM reasons WHERE repo = ? ORDER BY depth, kind LIMIT 1", (rid,))
+        return f"{rows[0]['kind']} by {rows[0]['via']}" if rows else ""
+
+    def record(self, res: Result) -> list[tuple[tuple, str]]:
+        """Write down what became of a repository. Returns what is to be fetched because of it."""
+        with self.state.transaction():
+            return self._record(res)
+
+    def _record(self, res: Result) -> list[tuple[tuple, str]]:
         row = self.state.repo(res.rid)
         stamp = now()
         if res.status == "renamed":
@@ -1631,63 +1838,57 @@ class Engine:
             self.state.add_repo(res.canonical, row["tier"], row["depth"])
             for reason in self.state.q("SELECT kind, via, depth FROM reasons WHERE repo = ?", (res.rid,)):
                 self.state.reason(res.canonical, reason["kind"], reason["via"], reason["depth"])
-            heapq.heappush(heap, (row["tier"], row["depth"], res.canonical))
-            self.stats["renamed"] += 1
-            log(f"{res.rid}: renamed upstream to {res.canonical}")
-            return
+            self.note(res.rid, "renamed", f"now {res.canonical}")
+            return [(self.place(self.state.repo(res.canonical)), res.canonical)]
         if res.status == "failing":
-            fail_runs = row["fail_runs"] + 1
-            status = "failing" if fail_runs >= int(self.cfg["failing_after_runs"]) or not row["project_id"] else row["status"]
-            self.state.update(res.rid, status=status, fail_runs=fail_runs, last_error=res.error, last_attempt=stamp)
-            self.stats["failed"] += 1
+            self.state.update(res.rid, fail_runs=row["fail_runs"] + 1, last_error=res.error, last_attempt=stamp,
+                              status="failing" if row["fail_runs"] + 1 >= int(self.cfg["failing_after_runs"]) or not row["last_ok"] else row["status"])
             self.failures.append(f"{res.rid}: {res.error}")
-            log(f"{res.rid}: FAILED: {res.error}")
-            return
-        if res.status in ("upstream-gone", "access-lost", "skipped-size", "skipped-budget", "pending"):
-            self.state.update(res.rid, status=res.status, last_error=res.error, last_attempt=stamp)
-            mirrored = bool(row["project_id"])
-            key = ("gone" if mirrored else "dead") if res.status in ("upstream-gone", "access-lost") else \
-                "skipped" if res.status.startswith("skipped") else None
-            if key:
-                self.stats[key] += 1
-            if res.status.startswith("skipped"):
+            self.note(res.rid, "failed", res.error)
+            return []
+        if res.status != "current":
+            self.state.update(res.rid, status=res.status, fail_runs=0, last_error=res.error, last_attempt=stamp)
+            what = "skipped" if res.status.startswith("skipped") else "gone" if row["last_ok"] else "dead"
+            if what == "skipped":
                 self.skipped.append(f"{res.rid} ({res.status}: {res.error})")
-            log(f"{res.rid}: {res.status} {res.error}".rstrip())
-            return
-        self.state.update(res.rid, status="current", fail_runs=0, last_error=res.warning or None, last_ok=stamp,
-                          last_attempt=stamp, stored_bytes=res.stored_bytes)
-        if res.warning:
+            if res.status != row["status"]:
+                self.note(res.rid, what, res.error)
+            return []
+        self.state.update(res.rid, status="current", fail_runs=0, last_error=res.warning or None, last_ok=stamp, last_attempt=stamp,
+                          stored_bytes=res.stored_bytes, pulled_push=res.pulled_push)
+        if res.warning and res.warning != row["last_error"]:
             self.warnings.append(f"{res.rid}: {res.warning}")
-        self.stats["added" if res.added else "updated" if res.changed else "unchanged"] += 1
-        if res.fsck_error:
-            self.stats["corrupt"] += 1
-            self.corrupt.append(f"{res.rid}: {res.fsck_error}")
-        log(f"{res.rid}: {'added' if res.added else 'updated' if res.changed else 'unchanged'}")
-        if res.refs or res.unresolved:
-            self.state.x("DELETE FROM edges WHERE src = ?", (res.rid,))
-        for ref in sorted(res.refs):
-            ref = self.state.resolve_alias(ref)
-            if ref == res.rid:
+        if res.added or res.changed:
+            self.note(res.rid, "added" if res.added else "updated", self.why(res.rid) if res.added else "")
+        else:
+            self.stats["unchanged"] += 1
+        found = self._named(res, row, stamp) if res.refs or res.unresolved else []
+        # Last: a run cut off before this looks the repository's references up again instead of losing them.
+        if res.scanned_commit is not None:
+            self.state.update(res.rid, scanned_commit=res.scanned_commit or None)
+        return found
+
+    def _named(self, res: Result, row, stamp: str) -> list[tuple[tuple, str]]:
+        """Add what a repository names to the pool. Returns what the mirror does not have yet."""
+        found = []
+        unresolved = set(res.unresolved)
+        self.state.x("DELETE FROM edges WHERE src = ?", (res.rid,))
+        for ref in sorted({self.state.resolve_alias(ref) for ref in res.refs} - {res.rid}):
+            if self.cfg["reference_hosts"] and ref.split("/", 1)[0] not in self.cfg["reference_hosts"]:
+                unresolved.add(f"host not followed: {ref}")
                 continue
-            host = ref.split("/", 1)[0]
-            if self.cfg["reference_hosts"] and host not in self.cfg["reference_hosts"]:
-                self.state.x("INSERT INTO unresolved (src, ref, first_seen, last_seen) VALUES (?, ?, ?, ?) "
-                             "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (res.rid, f"host not followed: {ref}", stamp, stamp))
-                continue
+            tier, depth = self.tier_of_child(row["tier"], row["depth"]), row["depth"] + 1
             self.state.x("INSERT OR IGNORE INTO edges (src, dst, kind) VALUES (?, ?, 'reference')", (res.rid, ref))
-            tier = self.tier_of_child(row["tier"], row["depth"])
-            depth = row["depth"] + 1
             self.state.add_repo(ref, tier, depth)
             self.state.reason(ref, "referenced", res.rid, depth)
             target = self.state.repo(ref)
-            if target["status"] in ("pending", "skipped-budget", "skipped-size") and not target["project_id"]:
-                heapq.heappush(heap, (target["tier"], target["depth"], ref))
-        for ref in res.unresolved:
+            if target["status"] == "pending" and not target["last_ok"]:
+                found.append((self.place(target), ref))
+        for ref in unresolved:
             self.state.x("INSERT INTO unresolved (src, ref, first_seen, last_seen) VALUES (?, ?, ?, ?) "
                          "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (res.rid, ref, stamp, stamp))
-        # Last: a run cut off before this line scans the repository again instead of losing what it names.
-        if res.scanned_commit:
-            self.state.update(res.rid, scanned_commit=res.scanned_commit)
+        self.state.x("DELETE FROM unresolved WHERE src = ? AND last_seen < ?", (res.rid, stamp))
+        return found
 
     def run(self, only: str | None = None) -> int:
         started = now()
@@ -1698,18 +1899,19 @@ class Engine:
         try:
             self.state.x("INSERT INTO runs (mode, started) VALUES (?, ?)", ("repo" if only else "run", started))
             run_id = self.state.q("SELECT MAX(id) AS id FROM runs")[0]["id"]
-            if not self.cfg["keep_work_clones"]:
-                # What a run that was killed left behind may be half-written; the run lock says nobody is using it.
-                shutil.rmtree(self.state_dir / "work", ignore_errors=True)
-            heap: list = []
+            shutil.rmtree(self.work, ignore_errors=True)    # what a run that was killed left behind
+            self.work.mkdir()
+            self.unhealthy = self.healthy_gitlab()
+            queue = Queue()
             if only:
                 rid = self.state.resolve_alias(only.lower())
                 self.state.add_repo(rid, TIER_INCLUDE, 0)
                 self.state.reason(rid, "manual", "gitlab-mirror-sync repo", 0)
-                heapq.heappush(heap, (TIER_INCLUDE, 0, rid))
+                queue.add((TIER_INCLUDE, 0, 0), rid)
             else:
-                self.enqueue_seed(self.seed(), heap)
-            self.process(heap)
+                for order, rid in self.refresh():
+                    queue.add(order, rid)
+            self.process(queue)
             ok = True
         except RunError as err:
             error = str(err)
@@ -1722,49 +1924,56 @@ class Engine:
             self.report(started, before, after, ok, error)
         return 0 if ok else 1
 
+    def healthy_gitlab(self) -> list[str]:
+        """The mirror's projects whose repository GitLab's own monthly check found damaged. GitLab's fetch service is
+        the one asked, so a run that could fetch nothing ends here, before anything is asked of anyone else."""
+        answer = self.fetcher.ask("check")
+        if not answer.get("ok"):
+            raise RunError(f"gitlab-mirror-fetch.service: {answer.get('error')}")
+        return answer["unhealthy"]
+
     # Report (R3, R4, ST5, A6) --------------------------------------------------------------------------
     def report(self, started: str, before: int, after: int, ok: bool, error: str) -> None:
+        """Say what the run did: in the journal, and in the reports project."""
+        expiring = self.expiry_warning()
         counts = {r["status"]: r["n"] for r in self.state.q("SELECT status, COUNT(*) AS n FROM repos GROUP BY status")}
-        unresolved = self.state.q("SELECT src, ref FROM unresolved WHERE last_seen >= ? ORDER BY ref", (started,))
         tiers = self.state.q("SELECT tier, COUNT(*) AS n, COALESCE(SUM(stored_bytes), 0) AS bytes FROM repos "
-                             "WHERE project_id IS NOT NULL GROUP BY tier ORDER BY tier")
-        prev = self.state.q("SELECT stored_bytes FROM runs WHERE ok = 1 AND finished IS NOT NULL AND started < ? "
-                            "ORDER BY id DESC LIMIT 1", (started,))
-        growth = after - (prev[0]["stored_bytes"] if prev else before)
+                             "WHERE last_ok IS NOT NULL GROUP BY tier ORDER BY tier")
+        unresolved = self.state.q("SELECT COUNT(DISTINCT ref) AS n FROM unresolved")[0]["n"]
         disk = shutil.disk_usage(self.cfg["storage_path"])
         lines = [
             f"# Mirror run {started}", "",
             f"Result: **{'completed' if ok else 'FAILED'}**" + (f" — {error}" if error else ""), "",
-            "| Added | Updated | Unchanged | Failed | Gone upstream | Dead references | Skipped | Renamed | Corrupt |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Added | Updated | Unchanged | Failed | Gone upstream | Dead references | Skipped | Renamed |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
             "| " + " | ".join(str(self.stats[k]) for k in REPORT_COUNTS) + " |",
             "", "## Storage", "",
-            f"- Stored: {human(after)} (growth since the last run: {human(growth)})",
+            f"- Stored: {human(after)} (this run: {human(after - before)})",
             f"- Budget: {budget_text(self.cfg)}; disk free: {human(disk.free)} of {human(disk.total)}",
             "", "| Tier | Repositories | Stored |", "| --- | --- | --- |",
             *[f"| {TIER_NAMES.get(r['tier'], r['tier'])} | {r['n']} | {human(r['bytes'])} |" for r in tiers],
             "", "## Repositories by status", "", "| Status | Count |", "| --- | --- |",
             *[f"| {s} | {counts.get(s, 0)} |" for s in STATUSES],
-            "", "## Tokens", "",
-            f"- GitHub token expires: {self.gh.token_expiry or 'never (or not reported)'}{self.expiry_warning()}",
-            f"- GitHub API calls this run: {self.gh.calls}",
+            "", "## GitHub", "",
+            f"- The token expires: {self.gh.token_expiry or 'never (or GitHub does not say)'}{expiring}",
+            f"- API requests this run: {self.gh.calls}",
         ]
-        for title, items in (("Failures", self.failures), ("Integrity check failures", self.corrupt),
-                             ("Mirrored with warnings", self.warnings), ("Skipped", self.skipped)):
+        for title, items in (("Damaged, by GitLab's own repository check", self.unhealthy),
+                             ("Mirrored with a warning", self.warnings), ("Skipped", self.skipped)):
             if items:
                 lines += ["", f"## {title}", "", *[f"- {i}" for i in items[:500]]]
                 if len(items) > 500:
                     lines.append(f"- … and {len(items) - 500} more")
-        lines += ["", "## Unresolved references", "", f"{len(unresolved)} reference(s) did not resolve to a repository; "
-                  "the full list is in unresolved.txt beside this report."]
+        lines += ["", "## Unresolved references", "", f"{unresolved} package name(s) lead to no repository; they are listed in unresolved.txt."]
+        lines += changes(self.state, started, 500)
         text = "\n".join(lines) + "\n"
-        (self.state_dir / "last-report.md").write_text(text, encoding="utf-8")
+        (self.state_dir / "last-report.md").write_text(printable(text), encoding="utf-8")
         log(text)
         if self.dry or self.gl is None:
             return
         try:
-            self.publish(started, text, "\n".join(f"{r['src']}\t{r['ref']}" for r in unresolved) + "\n", ok)
-        except (RunError, urllib.error.URLError, OSError, KeyError, TypeError) as err:
+            self.publish(started, text, ok, error, expiring)
+        except (RunError, RuntimeError, OSError, KeyError, TypeError) as err:
             log(f"report: could not publish to GitLab: {err}")
 
     def expiry_warning(self) -> str:
@@ -1777,45 +1986,79 @@ class Engine:
                 return f" — **WARNING: {left} day(s) left; renew it**"
         return ""
 
-    def publish(self, started: str, text: str, unresolved: str, ok: bool) -> None:
+    def publish(self, started: str, text: str, ok: bool, error: str, expiring: str) -> None:
         group_id = self.gl.group(self.cfg["group"], self.groups, self.group_lock)
         path = f"{self.cfg['group']}/{self.cfg['reports_project']}"
-        project = self.gl.project(path) or self.gl.create_project(path, group_id, "Weekly gitlab-mirror-sync reports")
+        project = self.gl.project(path) or self.gl.create_project(path, group_id, "What gitlab-mirror-sync did, and what it found")
         pid = project["id"]
         if project.get("issues_access_level") != "private":
             # The failure notification is an issue here: GitLab mails it to the group's members.
             self.gl.call("PUT", f"/projects/{pid}", {"issues_access_level": "private"})
-        day = started[:10]
-        files = {f"reports/{day}.md": text, "latest.md": text, "unresolved.txt": unresolved,
-                 "gitconfig": self.gitconfig_text()}
+        files = {"latest.md": text, f"reports/{started[:10]}.md": text, "unresolved.txt": self.unresolved_text(),
+                 "gitconfig": gitconfig_lines(self.cfg, self.state)}
         actions = []
         for name, content in files.items():
             status = self.gl.call("GET", f"/projects/{pid}/repository/files/{GitLab.enc(name)}?ref=main")[0]
-            actions.append({"action": "update" if status == 200 else "create", "file_path": name, "content": content})
-        self.gl.call("POST", f"/projects/{pid}/repository/commits",
-                     {"branch": "main", "commit_message": f"Mirror run {started}", "actions": actions})
-        total = sum(self.stats[k] for k in ("added", "updated", "unchanged", "failed")) or 1
-        ratio = self.stats["failed"] / total
-        if not ok or ratio > float(self.cfg["notify_failure_ratio"]) or self.corrupt or self.expiry_warning():
-            title = f"Mirror run {started}: " + ("failed" if not ok else f"{self.stats['failed']} failure(s), {len(self.corrupt)} integrity error(s)")
-            self.gl.call("POST", f"/projects/{pid}/issues", {"title": title, "description": text[:900000]})
-            if self.cfg["notify_webhook"]:
-                req = urllib.request.Request(self.cfg["notify_webhook"], method="POST", headers={"Content-Type": "application/json"},
-                                             data=json.dumps({"text": title, "report": f"{self.cfg['gitlab_url'].rstrip('/')}/{path}"}).encode())
-                with contextlib.suppress(urllib.error.URLError, OSError):
-                    urllib.request.urlopen(req, timeout=30).close()
+            actions.append({"action": "update" if status == 200 else "create", "file_path": name, "content": printable(content)})
+        status, body = self.gl.call("POST", f"/projects/{pid}/repository/commits",
+                                    {"branch": "main", "commit_message": f"Mirror run {started}", "actions": actions})
+        if status not in (200, 201):
+            log(f"report: GitLab did not take it: {body}")
+        tried = sum(self.stats[k] for k in ("added", "updated", "unchanged", "failed")) or 1
+        if not ok:
+            self.notify(pid, path, "run", f"The mirror's run failed: {error[:120]}", text)
+        if self.stats["failed"] >= 5 and self.stats["failed"] / tried > float(self.cfg["notify_failure_ratio"]):
+            self.notify(pid, path, "failures", f"{self.stats['failed']} repositories could not be fetched", text)
+        if self.unhealthy:
+            self.notify(pid, path, "damage", f"GitLab's repository check found {len(self.unhealthy)} damaged repositories", text)
+        if expiring:
+            self.notify(pid, path, "token", "The GitHub token expires soon", text)
 
-    def gitconfig_text(self) -> str:
-        return gitconfig_lines(self.cfg, self.state)
+    def notify(self, pid: int, path: str, kind: str, title: str, text: str) -> None:
+        """Say something is wrong: in the issue that is open about it already if there is one, else in a new one."""
+        number = self.state.fact(f"issue {kind}")
+        status, issue = self.gl.call("GET", f"/projects/{pid}/issues/{number}") if number else (404, None)
+        if status == 200 and issue.get("state") == "opened":
+            self.gl.call("POST", f"/projects/{pid}/issues/{number}/notes", {"body": f"{title}\n\n{text}"[:900000]})
+        else:
+            status, issue = self.gl.call("POST", f"/projects/{pid}/issues", {"title": title, "description": text[:900000]})
+            if status == 201:
+                self.state.set_fact(f"issue {kind}", str(issue["iid"]))
+        if self.cfg["notify_webhook"]:
+            req = urllib.request.Request(self.cfg["notify_webhook"], method="POST", headers={"Content-Type": "application/json"},
+                                         data=json.dumps({"text": title, "report": f"{self.cfg['gitlab_url'].rstrip('/')}/{path}"}).encode())
+            with contextlib.suppress(urllib.error.URLError, OSError):
+                urllib.request.urlopen(req, timeout=30).close()
+
+    def unresolved_text(self) -> str:
+        rows = self.state.q("SELECT ref, COUNT(*) AS n, MIN(src) AS src FROM unresolved GROUP BY ref ORDER BY ref LIMIT 50000")
+        return "".join(f"{r['ref']}\t{r['src']}" + (f" and {r['n'] - 1} more" if r["n"] > 1 else "") + "\n" for r in rows)
+
+
+def changes(state: State, since: str, most: int) -> list[str]:
+    """What happened to the mirror since a time (UTC), as Markdown lines: what came in and why, what moved, what went
+    wrong. Of each kind, that many at most."""
+    lines = []
+    for what, title in (("failed", "Not fetched, tried again by the next run"), ("added", "Added"), ("updated", "Updated"),
+                        ("renamed", "Renamed upstream"), ("gone", "Gone upstream, kept here"), ("skipped", "Skipped"),
+                        ("dead", "Named, but no repository is there")):
+        count = state.q("SELECT COUNT(*) AS n FROM events WHERE what = ? AND at >= ?", (what, since))[0]["n"]
+        if count:
+            lines += ["", f"## {title} ({count})", ""]
+            lines += [f"- {r['repo']}" + (f" — {r['detail']}" if r["detail"] else "")
+                      for r in state.q("SELECT repo, detail FROM events WHERE what = ? AND at >= ? ORDER BY rowid LIMIT ?", (what, since, most))]
+            if count > most:
+                lines.append(f"- … and {count - most} more: gitlab-mirror-sync changes {since[:10]}")
+    return lines
 
 
 def gitconfig_lines(cfg: dict, state: State) -> str:
     """M5: url.insteadOf lines. One per host for every name the escape rule leaves alone, one per
     repository for the names it changed."""
     base = cfg["gitlab_url"].rstrip("/") + "/" + cfg["group"]
-    hosts = sorted({r["id"].split("/", 1)[0] for r in state.q("SELECT id FROM repos WHERE project_id IS NOT NULL")})
+    hosts = sorted({r["id"].split("/", 1)[0] for r in state.q("SELECT id FROM repos WHERE last_ok IS NOT NULL")})
     out = ["# git config --global --add the lines below (or include this file) to fetch from the mirror"]
-    for row in state.q("SELECT id, gitlab_path FROM repos WHERE project_id IS NOT NULL ORDER BY id"):
+    for row in state.q("SELECT id, gitlab_path FROM repos WHERE last_ok IS NOT NULL ORDER BY id"):
         if row["gitlab_path"] != gitlab_path(cfg["group"], row["id"]) or any(escape_segment(s) != s for s in row["id"].split("/")):
             out += [f'[url "{cfg["gitlab_url"].rstrip("/")}/{row["gitlab_path"]}.git"]',
                     f"\tinsteadOf = {upstream_url(row['id'])}", f"\tinsteadOf = https://{row['id']}"]
@@ -1827,34 +2070,28 @@ def gitconfig_lines(cfg: dict, state: State) -> str:
 # --- Dry run (S6, ST1) -----------------------------------------------------------------------------------
 def dry_run(cfg: dict) -> int:
     eng = Engine(cfg, dry=True)
-    seed = eng.seed()
-    rows = {r["id"]: r for r in eng.state.q("SELECT * FROM repos")}
-    per_tier: dict[int, list[int]] = {}
-    for rid, (tier, size, _reasons) in seed.items():
-        if glob_match(rid, cfg["exclude"]):
-            continue
-        per_tier.setdefault(tier, [0, 0])
-        per_tier[tier][0] += 1
-        per_tier[tier][1] += int(size or 0) * 1024
-    per_depth: dict[int, list[int]] = {}
-    for rid, row in rows.items():
-        if rid in seed or row["status"] in ("renamed", "excluded"):
-            continue
-        per_depth.setdefault(row["depth"], [0, 0])
-        per_depth[row["depth"]][0] += 1
-        per_depth[row["depth"]][1] += int(row["upstream_kb"] or 0) * 1024 or int(row["stored_bytes"] or 0)
-    lines = ["# Dry run", "", "Nothing was cloned and nothing was written to GitLab. Sizes are as GitHub reports them.", "",
+    seed = {rid: entry for rid, entry in eng.seed().items() if not glob_match(rid, cfg["exclude"])}
+    known = {r["id"]: r for r in eng.state.q("SELECT * FROM repos")}
+    lines = ["# Dry run", "", "Nothing was fetched and nothing was written to GitLab. Sizes are as GitHub reports them.", "",
              "| Part | Repositories | Size |", "| --- | --- | --- |"]
-    for tier in sorted(per_tier):
-        lines.append(f"| seed: {TIER_NAMES[tier]} | {per_tier[tier][0]} | {human(per_tier[tier][1])} |")
-    for depth in sorted(per_depth):
-        lines.append(f"| references, depth {depth} (known from earlier runs) | {per_depth[depth][0]} | {human(per_depth[depth][1])} |")
-    total = sum(v[1] for v in per_tier.values()) + sum(v[1] for v in per_depth.values())
+    total = 0
+    for tier in sorted({entry["tier"] for entry in seed.values()}):
+        sizes = [int(entry["columns"]["upstream_kb"] or 0) * 1024 for entry in seed.values() if entry["tier"] == tier]
+        total += sum(sizes)
+        lines.append(f"| seed: {TIER_NAMES[tier]} | {len(sizes)} | {human(sum(sizes))} |")
+    beyond = [r for rid, r in known.items() if rid not in seed and r["status"] not in ("renamed", "excluded", "upstream-gone", "access-lost")]
+    for depth in sorted({r["depth"] for r in beyond}):
+        sizes = [int(r["stored_bytes"] or 0) or int(r["upstream_kb"] or 0) * 1024 for r in beyond if r["depth"] == depth]
+        total += sum(sizes)
+        lines.append(f"| named by the pool, level {depth} (as far as earlier runs saw) | {len(sizes)} | {human(sum(sizes))} |")
+    new = [rid for rid in seed if rid not in known or not known[rid]["last_ok"]]
+    moved = [rid for rid, entry in seed.items() if rid in known and known[rid]["last_ok"] and known[rid]["pulled_push"] != entry["columns"]["pushed_at"]]
     lines += ["", f"Total: {human(total)}; budget: {budget_text(cfg)}.",
-              f"References are followed {cfg['reference_depth'] or 'without a limit on'} level(s) from the seed. They are found by scanning "
-              "mirrored repositories, so they appear here once a run has scanned them.",
-              f"GitHub API calls: {eng.gh.calls}."]
-    largest = sorted(((int(size or 0), rid) for rid, (_tier, size, _reasons) in seed.items()), reverse=True)[:25]
+              f"A run now would add {len(new)} repositories of the seed and update {len(moved)}.",
+              f"References are followed {cfg['reference_depth'] or 'without a limit on'} level(s) from the seed. They are found by looking into "
+              "mirrored repositories, so they appear here once a run has done that.",
+              f"Requests to GitHub's API: {eng.gh.calls}."]
+    largest = sorted(((int(entry["columns"]["upstream_kb"] or 0), rid) for rid, entry in seed.items()), reverse=True)[:25]
     lines += ["", "## Largest in the seed", "", *[f"- {rid}: {human(size * 1024)}" for size, rid in largest]]
     text = "\n".join(lines) + "\n"
     (Path(cfg["state_dir"]) / "dry-run.md").write_text(text, encoding="utf-8")
@@ -1889,7 +2126,11 @@ def query(cfg: dict, what: str, arg: str | None) -> int:
     if what == "status":
         sql = "SELECT id, status, last_error FROM repos" + (" WHERE status = ?" if arg else "") + " ORDER BY status, id"
         for r in state.q(sql, (arg,) if arg else ()):
-            print(f"{r['status']:<15} {r['id']}" + (f"  ({r['last_error']})" if r["last_error"] else ""))
+            print(printable(f"{r['status']:<15} {r['id']}" + (f"  ({r['last_error']})" if r["last_error"] else "")))
+        return 0
+    if what == "changes":
+        last = state.q("SELECT started FROM runs ORDER BY id DESC LIMIT 1")
+        print(printable("\n".join(changes(state, arg or (last[0]["started"] if last else ""), 10 ** 6))))
         return 0
     if what == "gitconfig":
         print(gitconfig_lines(cfg, state), end="")
@@ -1995,128 +2236,293 @@ def self_test() -> int:
         "HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 42\r\n\r\n[1]")
     check("gh --include split", (status, headers.get("x-ratelimit-remaining"), body), (200, "42", [1]))
     if shutil.which("git"):
-        bad += git_round_trip(check)
+        engine_rehearsal(check)
     else:
-        print("skip git round trip (no git)")
+        print("skip the rehearsal (no git)")
+    client_checks(check)
     print("self-test " + ("FAILED" if bad else "passed"))
     return 1 if bad else 0
 
 
+class _FakeGitHub:
+    """Stands in for GitHub: what the account lists, and what is known of each repository."""
+
+    def __init__(self):
+        self.calls = 0
+        self.token_expiry = ""
+        self.env = dict(os.environ)
+        self.repos: dict[str, dict] = {}
+        self.renamed: dict[str, str] = {}
+        self.lists: dict[str, list[str]] = {"user/repos": [], "user/starred": [], "users/friend/repos": [], "users/friend/starred": []}
+        self.clock = 0
+
+    def push(self, name: str) -> None:
+        """The upstream was pushed to: GitHub gives it another time."""
+        self.clock += 1
+        self.repos.setdefault(name, {"full_name": name, "size": 1, "private": False, "default_branch": "main", "description": ""})
+        self.repos[name]["pushed_at"] = f"2026-01-01T00:00:{self.clock:02d}Z"
+
+    def api(self, path: str, *_args, **_kwargs) -> tuple[int, dict, object]:
+        self.calls += 1
+        if path == "user":
+            return 200, {}, {"login": "me"}
+        item = self.repos.get(path.removeprefix("repos/"))
+        return (200, {}, item) if item else (404, {}, {"message": "Not Found"})
+
+    def pages(self, path: str):
+        self.calls += 1
+        path = path.split("?")[0]
+        yield from [{"login": "friend"}] if path == "user/following" else [self.repos[name] for name in self.lists.get(path, [])]
+
+    def lookup(self, ids: list[str], _fields: str) -> dict[str, dict | None]:
+        self.calls += 1
+        found = {}
+        for rid in ids:
+            name = rid.split("/", 1)[1]
+            item = self.repos.get(self.renamed.get(name, name))
+            found[rid] = item and {"nameWithOwner": item["full_name"], "pushedAt": item["pushed_at"], "diskUsage": item["size"],
+                                   "isPrivate": False, "description": "", "defaultBranchRef": {"name": "main"}}
+        return found
+
+
 class _FakeGitLab:
-    """Stands in for GitLab in the round trip: projects are bare repositories in a directory."""
+    """Stands in for GitLab's API: projects are bare repositories in a directory."""
     token = "t"
-    base = "fake"
 
     def __init__(self, root: Path):
         self.root = root
         self.projects: dict[str, int] = {}
+        self.published: dict[str, str] = {}
+        self.issues: list[str] = []
 
     def project(self, path: str):
-        return {"id": self.projects[path], "statistics": {}} if path in self.projects else None
+        return {"id": self.projects[path]} if path in self.projects else None
 
     def group(self, *_args) -> int:
         return 1
 
-    def create_project(self, path: str, _ns: int, _desc: str) -> dict:
+    def create_project(self, path: str, _namespace: int, _description: str) -> dict:
         self.projects[path] = len(self.projects) + 1
-        subprocess.run(["git", "init", "-q", "--bare", str(self.root / f"{path}.git")], check=True)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / f"{path}.git")], check=True)
         return {"id": self.projects[path]}
 
-    def call(self, *_args, **_kwargs):
-        return 200, []
+    def call(self, method: str, path: str, data: dict | None = None):
+        if path.endswith("/commits"):
+            self.published |= {action["file_path"]: action["content"] for action in data["actions"]}
+        if method == "POST" and path.endswith("/issues"):
+            self.issues.append(data["title"])
+        return (201 if method == "POST" else 200), {"iid": 1, "state": "opened"}
 
 
-def git_round_trip(check) -> int:
-    """M1/M3 end to end on local repositories: a branch deleted upstream stays, a force-pushed branch and
-    a moved tag keep their old tips as mirror-backup/ tags, an unchanged repository pushes nothing, and
-    the references in the tree are found (D2)."""
+class _FakeFetch:
+    """Stands in for gitlab-mirror-fetch.service: git fetches from one directory into the other."""
+
+    def __init__(self, gitlab: _FakeGitLab, env: dict):
+        self.gitlab = gitlab
+        self.env = env
+        self.fetched: list[str] = []
+        self.refuse: dict[str, list[str]] = {}
+
+    def ask(self, what: str, **details) -> dict:
+        if what == "check":
+            return {"ok": True, "gitlab": "0", "unhealthy": []}
+        if what == "exists":
+            return {"ok": True, "exists": Path(details["url"]).exists()}
+        path = next(path for path, number in self.gitlab.projects.items() if number == details["project_id"])
+        rid = path.removeprefix("mirror/")
+        self.fetched.append(rid)
+        if self.refuse.get(rid):
+            return {"ok": False, "error": self.refuse[rid].pop(0)}
+        git_dir = self.gitlab.root / f"{path}.git"
+
+        def heads() -> str:
+            return subprocess.run(["git", "for-each-ref"], cwd=git_dir, env=self.env, check=True, capture_output=True, text=True).stdout
+        before = heads()
+        if "newer" in rid and not before:
+            shutil.rmtree(git_dir)
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", "--object-format=sha256", str(git_dir)], env=self.env, check=True)
+        subprocess.run(["git", "fetch", "-q", details["url"], "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
+                       cwd=git_dir, env=self.env, check=True)
+        after = heads()
+        tip = subprocess.run(["git", "rev-parse", "main"], cwd=git_dir, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        return {"ok": True, "moved": int(before != after), "kept": 0, "empty": not after, "default_branch": "main", "commit": tip,
+                "bytes": 1000, "warnings": []}
+
+
+def engine_rehearsal(check) -> None:
+    """Runs one after the other, as the timer starts them, on local repositories: what is new comes in by itself, a
+    new dependency with it, and nothing that did not change is fetched."""
     global upstream_url  # pylint: disable=global-statement
-    before_bad = 0
-    real_upstream = upstream_url
+    real_upstream, real_log = upstream_url, globals()["log"]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", HOME=tmp, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@invalid",
                    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@invalid", GIT_TERMINAL_PROMPT="0")
+        hub = _FakeGitHub()
+        lab = _FakeGitLab(root / "gitlab")
+        fetch = _FakeFetch(lab, env)
+        asked: list[tuple[str, str]] = []
 
-        def sh(*args, cwd=None):
-            return subprocess.run(list(args), cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+        def commit(name: str, files: dict[str, str]) -> None:
+            """Commit files to an upstream repository, made when it is not there yet."""
+            work = root / "upstream" / name
+            if not work.exists():
+                form = "sha256" if "newer" in name else "sha1"
+                subprocess.run(["git", "init", "-q", "-b", "main", f"--object-format={form}", str(work)], env=env, check=True)
+            for path, text in files.items():
+                (work / path).parent.mkdir(parents=True, exist_ok=True)
+                (work / path).write_text(text, encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=work, env=env, check=True)
+            subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=work, env=env, check=True)
+            hub.push(name)
 
-        work = root / "wt"
-        sh("git", "init", "-q", "-b", "main", str(work))
-        (work / "README.md").write_text("Uses https://github.com/acme/lib and https://example.org/docs\n", encoding="utf-8")
-        (work / "go.mod").write_text("module x\n\nrequire github.com/acme/dep v1.0.0\n", encoding="utf-8")
-        (work / "pyproject.toml").write_text('[project]\ndependencies = 3\n', encoding="utf-8")
-        (work / "own.py").write_text("import own\nimport thirdparty\n", encoding="utf-8")
-        (work / ".github" / "workflows").mkdir(parents=True)
-        (work / ".github" / "workflows" / "ci.yml").write_text("steps:\n  - uses: acme/only-in-ci@v1\n", encoding="utf-8")
-        with open(os.fsencode(work) + b"/caf\xe9.txt", "wb") as handle:
-            handle.write(b"github.com/acme/latin1\n")
-        sh("git", "add", "-A", cwd=work)
-        sh("git", "commit", "-qm", "one", cwd=work)
-        sh("git", "branch", "feature", cwd=work)
-        sh("git", "tag", "v1", cwd=work)
-        sh("git", "clone", "-q", "--bare", str(work), str(root / "upstream.git"))
-        (root / "gitlab").mkdir()
-        (root / "state").mkdir()
         for name in ("github-token", "gitlab-token"):
             (root / name).write_text("unused", encoding="utf-8")
-        cfg = dict(DEFAULTS, gitlab_url=f"file://{root / 'gitlab'}", state_dir=str(root / "state"), storage_path=tmp, lfs=False,
-                   attempts=1, github_token_file=str(root / "github-token"), gitlab_token_file=str(root / "gitlab-token"),
-                   budget_gb=0, free_reserve_percent=0)
+        cfg = dict(DEFAULTS, gitlab_url=f"file://{root / 'gitlab'}", state_dir=str(root / "state"), storage_path=tmp, attempts=1,
+                   github_token_file=str(root / "github-token"), gitlab_token_file=str(root / "gitlab-token"),
+                   free_reserve_percent=0, requests_per_minute=0, concurrency=1, exclude=["github.com/fan/unwanted"],
+                   reference_ignore_sources=["github.com/friend/catalogue"])
 
-        def local_upstream(_rid: str) -> str:
-            return str(root / "upstream.git")
+        def run(**changed) -> Engine:
+            eng = Engine(dict(cfg, **changed))
+            eng.gh, eng.gl, eng.fetcher = hub, lab, fetch
+            eng.LEAVE_ALONE = 0
+            eng.deps.resolve = lambda system, name: asked.append((system, name)) or ("github.com/acme/pkg" if name == "thirdparty" else "")
+            fetch.fetched = []
+            eng.result = eng.run()
+            return eng
+
+        def fetched() -> list[str]:
+            """What the last run had fetched from GitHub. (Another host does not say whether a repository changed, so
+            one there is fetched by every run.)"""
+            return [rid for rid in fetch.fetched if rid.startswith("github.com/")]
+
+        def local_upstream(rid: str) -> str:
+            return str(root / "upstream" / rid.split("/", 1)[1])
         upstream_url = local_upstream
+        globals()["log"] = lambda _msg: None
         try:
-            eng = Engine(cfg)
-            eng.gl = _FakeGitLab(root / "gitlab")
-            eng.github_meta = lambda _rid: (200, {"full_name": "acme/app", "default_branch": "main", "private": False, "size": 1})
-            eng.git_env = lambda: env
-            asked = []
-            eng.deps.resolve = lambda system, name: asked.append((system, name)) or ""
-            rid = "github.com/acme/app"
-            eng.state.add_repo(rid, TIER_OWNED, 0)
-            first = eng.mirror_one(rid)
-            eng.record(first, [])
-            check("round trip: first run adds", (first.status, first.added), ("current", True))
-            check("round trip: references found, workflows left out", first.refs,
-                  {"github.com/acme/lib", "github.com/acme/dep", "github.com/acme/latin1"})
-            check("round trip: only the third-party import is looked up", asked, [("PYPI", "thirdparty")])
-            sh("git", "commit", "-q", "--amend", "-m", "rewritten", cwd=work)
-            sh("git", "tag", "-f", "v1", cwd=work)
-            sh("git", "push", "-q", "--force", str(root / "upstream.git"), "main", "refs/tags/v1", cwd=work)
-            sh("git", "push", "-q", str(root / "upstream.git"), "--delete", "feature", cwd=work)
-            sh("git", "push", "-q", str(root / "upstream.git"), "main:refs/heads/topic", cwd=work)
-            second = eng.mirror_one(rid)
-            eng.record(second, [])
-            refs = sh("git", "for-each-ref", "--format=%(refname)", cwd=root / "gitlab" / "mirror/github.com/acme/app.git").split()
-            check("round trip: second run updates", (second.status, second.changed), ("current", True))
-            check("round trip: deleted branch kept", "refs/heads/feature" in refs, True)
-            check("round trip: overwritten main kept", any(r.startswith("refs/tags/mirror-backup/") and r.endswith("/heads/main") for r in refs), True)
-            check("round trip: moved tag kept", any(r.startswith("refs/tags/mirror-backup/") and r.endswith("/tags/v1") for r in refs), True)
-            third = eng.mirror_one(rid)
-            check("round trip: third run unchanged", (third.status, third.changed), ("current", False))
-            child = eng.state.repo("github.com/acme/lib")
-            check("round trip: reference queued as a dependency of owned", (child["tier"], child["depth"]), (TIER_OWNED_DEP, 1))
-            check("round trip: a reference is mirrored, not followed", (eng.follows(0), eng.follows(1)), (True, False))
-            sh("git", "push", "-q", str(root / "upstream.git"), "--delete", "topic", cwd=work)
-            sh("git", "push", "-q", str(root / "upstream.git"), "main:refs/heads/topic/a", cwd=work)
-            fourth = eng.mirror_one(rid)
-            refs = sh("git", "for-each-ref", "--format=%(refname)", cwd=root / "gitlab" / "mirror/github.com/acme/app.git").split()
-            check("round trip: a branch replaced by a directory of branches", (fourth.status, "refs/heads/topic/a" in refs,
-                  any(r.startswith("refs/tags/mirror-backup/") and r.endswith("/heads/topic") for r in refs)), ("current", True, True))
-            eng.github_meta = lambda _rid: (403, {"message": "the organization forbids fine-grained tokens"})
-            eng.state.add_repo("github.com/acme/guarded", TIER_STARRED, 0)
-            guarded = eng.mirror_one("github.com/acme/guarded")
-            check("round trip: a repository the API refuses is cloned all the same", (guarded.status, guarded.added), ("current", True))
-            eng.github_meta = lambda _rid: (403, {"message": "Repository access blocked", "block": {"reason": "tos"}})
-            check("round trip: a blocked repository is gone", eng.mirror_one("github.com/acme/blocked").status, "upstream-gone")
-        except (RuntimeError, OSError, subprocess.CalledProcessError) as err:
-            check("round trip ran", str(err), "")
-            before_bad += 1
+            commit("me/app", {
+                "README.md": "Uses https://github.com/acme/lib and github.com/old/name, not https://github.com/no/where\n"
+                             "Also https://codeberg.org/elsewhere/kept and https://codeberg.org/elsewhere/dead\n",
+                "go.mod": "module x\n\nrequire github.com/acme/dep v1.0.0\n", "pyproject.toml": "[project]\ndependencies = 3\n",
+                "own.py": "import own\nimport thirdparty\n", ".github/workflows/ci.yml": "steps:\n  - uses: acme/only-in-ci@v1\n"})
+            for name in ("fan/tool", "fan/unwanted", "friend/repo", "friend/star", "acme/dep", "acme/pkg", "acme/only-in-ci",
+                         "acme/renamed", "too/deep", "elsewhere/kept"):
+                commit(name, {"README.md": "nothing to see\n"})
+            commit("acme/lib", {"README.md": "Built on https://github.com/too/deep\n"})
+            commit("friend/catalogue", {"README.md": "Everything there is: https://github.com/too/many\n"})
+            hub.renamed["old/name"] = "acme/renamed"
+            hub.lists |= {"user/repos": ["me/app"], "user/starred": ["fan/tool", "fan/unwanted"], "users/friend/repos": ["friend/repo", "friend/catalogue"],
+                          "users/friend/starred": ["friend/star", "fan/tool"]}
+
+            eng = run()
+            have = {r["id"].split("/", 1)[1] for r in eng.state.q("SELECT id FROM repos WHERE status = 'current'")}
+            check("first run: the seed, and what it names", (eng.result, have),
+                  (0, {"me/app", "fan/tool", "friend/repo", "friend/catalogue", "friend/star", "acme/lib", "acme/dep", "acme/pkg", "acme/renamed",
+                       "elsewhere/kept"}))
+            check("first run: a renamed one goes by its new name", eng.state.resolve_alias("github.com/old/name"), "github.com/acme/renamed")
+            check("first run: what you own comes first", fetch.fetched[0], "github.com/me/app")
+            check("first run: each repository once", len(fetch.fetched), len(set(fetch.fetched)))
+            check("first run: only the import that is not its own is looked up", asked, [("PYPI", "thirdparty")])
+            for host, name in (("github.com", "no/where"), ("codeberg.org", "elsewhere/dead")):
+                check(f"first run: a dead name makes no project ({host})",
+                      (eng.state.repo(f"{host}/{name}")["status"], f"mirror/{host}/{name}" in lab.projects), ("upstream-gone", False))
+            check("first run: what a dependency names is not followed", eng.state.repo("github.com/too/deep"), None)
+            check("first run: what an ignored source names stays out", eng.state.repo("github.com/too/many"), None)
+            check("first run: the excluded one stays out", eng.state.repo("github.com/fan/unwanted")["status"], "excluded")
+            check("first run: the report says why each came in", "acme/lib — referenced by github.com/me/app" in lab.published["latest.md"], True)
+
+            eng = run()
+            check("nothing new: nothing is fetched from GitHub", (eng.result, fetched(), eng.stats["updated"]), (0, [], 0))
+
+            commit("acme/fresh", {"README.md": "new here\n"})
+            commit("me/app", {"README.md": "Now also https://github.com/acme/fresh\n"})
+            run()
+            check("a new dependency comes in with the change that names it", fetched(), ["github.com/me/app", "github.com/acme/fresh"])
+
+            commit("me/app", {"README.md": "And https://github.com/acme/huge https://github.com/acme/tiny https://github.com/acme/middling\n"})
+            for name, size in (("acme/huge", 900), ("acme/tiny", 1), ("acme/middling", 30)):
+                commit(name, {"README.md": "x\n"})
+                hub.repos[name]["size"] = size
+            run()
+            check("of a kind, the smallest comes first", fetched()[1:], ["github.com/acme/tiny", "github.com/acme/middling", "github.com/acme/huge"])
+
+            commit("me/newer", {"README.md": "Kept in SHA-256, and uses https://github.com/acme/quiet\n"})
+            commit("acme/quiet", {"README.md": "x\n"})
+            hub.lists["user/repos"].append("me/newer")
+            run()
+            check("a repository in git's SHA-256 format is looked into like any other", fetched(), ["github.com/me/newer", "github.com/acme/quiet"])
+
+            commit("fan/later", {"README.md": "just starred\n"})
+            hub.lists["user/starred"].append("fan/later")
+            run()
+            check("a new star comes in", fetched(), ["github.com/fan/later"])
+
+            commit("acme/lib", {"NEWS": "2.0\n"})
+            commit("elsewhere/kept", {"NEWS": "2.0\n"})
+            eng = run()
+            check("a change in a dependency comes in", (fetched(), eng.stats["updated"]), (["github.com/acme/lib"], 2))
+
+            commit("fan/tool", {"NEWS": "2.0\n"})
+            fetch.refuse["github.com/fan/tool"] = ["fatal: unable to access: The requested URL returned error: 429"]
+            run()
+            check("a throttled fetch is made again, and is no failure", fetched(), ["github.com/fan/tool"] * 2)
+
+            commit("fan/tool", {"NEWS": "3.0\n"})
+            fetch.refuse["github.com/fan/tool"] = ["fatal: early EOF"]
+            eng = run()
+            check("a failed fetch is counted", (eng.stats["failed"], eng.state.repo("github.com/fan/tool")["fail_runs"]), (1, 1))
+            eng = run()
+            check("a failed fetch is made up for by the next run", (fetched(), eng.state.repo("github.com/fan/tool")["fail_runs"]),
+                  (["github.com/fan/tool"], 0))
+
+            commit("acme/big", {"README.md": "x\n"})
+            commit("me/app", {"README.md": "And https://github.com/acme/big\n"})
+            hub.repos["acme/big"]["size"] = 5 * 2 ** 20
+            eng = run(max_repo_gb=1)
+            check("one that is too large is skipped", eng.state.repo("github.com/acme/big")["status"], "skipped-size")
+            run(concurrency=4)
+            check("a skipped one comes in once it fits", fetched(), ["github.com/acme/big"])
+
+            eng.state.x("UPDATE repos SET last_ok = NULL WHERE id = 'github.com/friend/repo'")
+            run()
+            check("what a killed run left unfinished is finished", fetched(), ["github.com/friend/repo"])
+
+            del hub.repos["acme/dep"]
+            eng = run()
+            check("one that is gone upstream stays", (eng.state.repo("github.com/acme/dep")["status"], "mirror/github.com/acme/dep" in lab.projects),
+                  ("upstream-gone", True))
+            source = Path(__file__).read_text(encoding="utf-8")
+            check("no git command here writes to a remote", re.findall(r"git\(\[.(?:pu[s]h|send-pack)", source), [])
         finally:
             upstream_url = real_upstream
-    return before_bad
+            globals()["log"] = real_log
+
+
+def client_checks(check) -> None:
+    """The GitHub client's batches and the pace, without a network."""
+    hub = GitHub("t", Path("/nonexistent"))
+    asked = []
+
+    def answer(_path: str, data: dict, **_options) -> tuple[int, dict, object]:
+        names = re.findall(r'(r\d+):repository\(owner:"([^"]+)",name:"([^"]+)"\)', data["query"])
+        asked.append(len(names))
+        if len(names) > 2:
+            return 502, {}, None    # as GitHub does when a query takes it too long
+        return 200, {}, {"data": {alias: None if name in ("dead", "refused") else {"nameWithOwner": f"{owner}/{name}"} for alias, owner, name in names},
+                         "errors": [{"type": "NOT_FOUND" if name == "dead" else "FORBIDDEN", "path": [alias]}
+                                    for alias, _owner, name in names if name in ("dead", "refused")]}
+    hub.api = answer
+    found = hub.lookup(["github.com/o/a", "github.com/o/dead", "github.com/o/refused", "github.com/o/b"], "nameWithOwner")
+    check("batched lookup: there, unknown, and not readable", found,
+          {"github.com/o/a": {"nameWithOwner": "o/a"}, "github.com/o/dead": None, "github.com/o/b": {"nameWithOwner": "o/b"}})
+    check("batched lookup: a query that is too much is halved", asked, [4, 2, 2])
+    pace = Pace(1200)
+    started = time.monotonic()
+    for _turn in range(4):
+        pace.turn()
+    check("pace: four turns at 1200 a minute take 150 ms at least", time.monotonic() - started > 0.14, True)
 
 
 # --- Entry -----------------------------------------------------------------------------------------------------
@@ -2134,6 +2540,8 @@ def run_lock(state_dir: Path):
 
 
 def main(argv: list[str]) -> int:
+    # Whatever the unit's locale is, the journal takes UTF-8.
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0
@@ -2150,8 +2558,12 @@ def main(argv: list[str]) -> int:
     if cmd == "self-test":
         return self_test()
     cfg = load_config()
-    if cmd in ("why", "dependents", "status", "gitconfig"):
+    if cmd in ("why", "dependents", "status", "changes", "gitconfig"):
         return query(cfg, cmd, rest[0] if rest else None)
+    if cmd == "check":
+        answer = GitLabFetch(cfg["fetch_socket"], patience=600).ask("check")
+        print(f"GitLab {answer['gitlab']} fetches for the mirror" if answer.get("ok") else f"GitLab cannot fetch for the mirror: {answer.get('error')}")
+        return 0 if answer.get("ok") else 1
     if cmd == "dry-run":
         return dry_run(cfg)
     if cmd in ("run", "repo"):
@@ -2159,7 +2571,12 @@ def main(argv: list[str]) -> int:
             print("repo needs host/owner/name, e.g. github.com/owner/name", file=sys.stderr)
             return 2
         with run_lock(Path(cfg["state_dir"])):
-            return Engine(cfg).run(only=rest[0] if cmd == "repo" else None)
+            failed = Engine(cfg).run(only=rest[0] if cmd == "repo" else None)
+            if failed:
+                # Threads may still be waiting for a fetch of hours. The run is over; systemd ends what is left of it.
+                sys.stdout.flush()
+                os._exit(failed)
+            return 0
     print(f"unknown command {cmd!r}; see --help", file=sys.stderr)
     return 2
 

@@ -1,12 +1,12 @@
 # {{ ansible_managed }}
 # One sync action per instance: run (the weekly run, started by the timer),
-# dry-run (lists, clones nothing) or repo=<host/owner/name>, escaped with
+# dry-run (lists, fetches nothing) or repo=<host/owner/name>, escaped with
 # `systemd-escape` (e.g. systemctl start "gitlab-mirror-sync@$(systemd-escape repo=github.com/o/r).service").
 [Unit]
 Description=GitLab mirror sync (%I)
 Documentation=file://{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_sync.py
-After=network-online.target gitlab-runsvdir.service
-Wants=network-online.target
+After=network-online.target gitlab-runsvdir.service gitlab-mirror-fetch.service
+Wants=network-online.target gitlab-mirror-fetch.service
 # Nothing to do until the role's server entry point has configured the guest.
 ConditionPathExists={{ lxc_gitlab_mirror_config_dir }}/config.json
 
@@ -21,8 +21,8 @@ Environment=HOME={{ lxc_gitlab_mirror_state_dir }}
 LoadCredential=github-token:{{ lxc_gitlab_mirror_config_dir }}/github-token
 LoadCredential=gitlab-token:{{ lxc_gitlab_mirror_config_dir }}/gitlab-token
 ExecStart={{ lxc_gitlab_mirror_sync_bin }} unit %I
-# A run can take longer than a week the first time; it finishes before the next
-# one starts (the timer does not start an active unit, and the run takes a lock).
+# The first run takes days. It finishes before the next one starts: the timer does
+# not start an active unit, and the run takes a lock.
 TimeoutStartSec=infinity
 # 75: another run holds the lock.
 SuccessExitStatus=75

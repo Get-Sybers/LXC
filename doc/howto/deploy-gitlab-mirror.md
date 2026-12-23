@@ -4,22 +4,23 @@ Keep a private, offline-usable GitLab copy of every repository you depend on, wi
 your GitHub account owns (with the organisations you administer), what you have starred, what each account you follow owns or has
 starred, and every repository any of those names in its text, manifests, submodules or imports.
 
-GitLab Community Edition runs **natively in a hardened Debian LXC** from GitLab's own package, with no Docker and no SSH. A sync service
-inside the same container does the mirroring, because GitLab's pull mirroring is a paid feature. The service is `gitlab-mirror-sync`,
-and it makes every GitHub call through the `gh` CLI. The template bake installs both ([`templates/gitlab-mirror`](../../templates/gitlab-mirror/README.md));
+GitLab Community Edition runs **natively in a hardened Debian LXC** from GitLab's own package, with no Docker and no SSH. GitLab does the
+fetching itself, with the code of its own importers: its pull mirroring is a paid feature, so a small service inside GitLab asks it to. A
+second service, `gitlab-mirror-sync`, decides what is due and when. It asks GitHub what is new once a week, always with your token, at a
+modest pace. **Nothing is ever pushed to GitHub.** The template bake installs both ([`templates/gitlab-mirror`](../../templates/gitlab-mirror/README.md));
 the node creates the CT, with its persistent data on a separate mount, and does nothing but configure GitLab, create the bot, store the
-tokens and arm the weekly timer. What the service does on each run is [`doc/reference/gitlab-mirror-sync.md`](../reference/gitlab-mirror-sync.md).
+tokens and arm the weekly timer. What the services do is [`doc/reference/gitlab-mirror-sync.md`](../reference/gitlab-mirror-sync.md).
 
 ## Moving parts
 
 | Piece | What it is |
 | --- | --- |
-| `templates/gitlab-mirror` + `.github/workflows/templates.yml` | The released template: Debian 13 with `gitlab-ce` (not configured), `gh`, `git-lfs`, the sync program, its user and units, the baseline; published as `ghcr.io/<owner>/lxc/gitlab-mirror:v<version>` ([build-a-template.md](build-a-template.md)). |
+| `templates/gitlab-mirror` + `.github/workflows/templates.yml` | The released template: Debian 13 with `gitlab-ce` (not configured), `gh`, the two mirror programs, their user and units, the baseline; published as `ghcr.io/<owner>/lxc/gitlab-mirror:v<version>` ([build-a-template.md](build-a-template.md)). |
 | `lxc_guest` role | Pulls the image, creates the CT (unprivileged, ownership-marked) with the persistent data as mount point `mp0`, reaches it over `pct exec`, re-asserts the baseline. |
-| `lxc_gitlab_mirror` role + `deploy-gitlab-mirror.yml` | `server` writes `gitlab.rb`, reconfigures, creates the `mirror` group and its bot through GitLab's API, stores both tokens and arms `gitlab-mirror-sync.timer`. |
+| `lxc_gitlab_mirror` role + `deploy-gitlab-mirror.yml` | `secrets` reads the credentials from 1Password; `server` writes `gitlab.rb`, reconfigures, creates the `mirror` group and its bot through GitLab's API, stores both tokens, starts `gitlab-mirror-fetch.service` and arms `gitlab-mirror-sync.timer`. |
 | `sync-gitlab-mirror.yml` | Starts a dry run, a full run or one repository by hand. |
-| `inventory/group_vars/all/gitlab_mirror.yml` | The placement: CT id, `net0`, the external URL, the allowed sources, the data directory or volume, the budget, the schedule, the include and exclude lists. |
-| `inventory/secrets/gitlab-mirror.yml` (vaulted) | GitLab's initial administrator password, the read-only GitHub token, an optional certificate. |
+| `inventory/group_vars/all/gitlab_mirror.yml` | The placement: CT id, `net0`, the external URL, the allowed sources, the data directory or volume, the 1Password items, the schedule, the include and exclude lists. |
+| `inventory/secrets/onepassword.yml` (vaulted) | The access to your 1Password Connect server. The credentials themselves stay in 1Password. |
 
 ## Prerequisites (node side)
 
@@ -46,25 +47,31 @@ On GitHub: **Settings → Developer settings → Personal access tokens → Fine
 - **Expiration:** your choice. The weekly report warns `lxc_gitlab_mirror_token_warn_days` (14) days before it expires, and a rejected
   token fails the run with an issue in `mirror/reports`.
 
-The mirror uses this one token and no other. A fine-grained token reads the private repositories of one owner, your account, so the
-public repositories of the organisations you administer are mirrored and their private ones are listed as failing in the report.
+The mirror uses this one token and no other, for every request to GitHub. A fine-grained token reads the private repositories of one owner,
+your account, so the public repositories of the organisations you administer are mirrored and their private ones are listed as failing in the
+report. It can write nothing.
 
-## Step 2 — Fill in the vaulted secrets file
+## Step 2 — Keep the credentials in 1Password
 
-```bash
-cd inventory/secrets
-cat > gitlab-mirror.yml <<'YAML'
----
-lxc_gitlab_mirror_root_password: "<GitLab's initial administrator password, 12 characters or more>"
-lxc_gitlab_mirror_github_token: "<the token from step 1>"
-YAML
-ansible-vault encrypt gitlab-mirror.yml
+Put the token in an item of the vault your [Connect server](deploy-onepassword-connect.md) serves, and GitLab's initial administrator password
+(12 characters or more) in another. Name both items in `inventory/group_vars/all/gitlab_mirror.yml`:
+
+```yaml
+lxc_gitlab_mirror_github_token_item: "<the item that holds the token>"
+lxc_gitlab_mirror_root_password_item: "<the item that holds GitLab's administrator password>"
 ```
 
-Without a certificate in the file, `server` generates a self-signed one for the external URL's host (ten years). Clients then need that
-certificate (`pct exec <vmid> -- cat /etc/gitlab-mirror/gitlab-ca.pem`) in their trust store or in `http.sslCAInfo`. A certificate from
-your own CA goes in the same file as `lxc_gitlab_mirror_tls_cert`, `_key` and, if Debian does not trust its issuer, `_ca`
-([`inventory/secrets/README.md`](../../inventory/secrets/README.md)).
+Each is read from the item's `password` field (`lxc_gitlab_mirror_github_token_field` and `_root_password_field` name another). Ansible reads
+them when the play runs, through the access in the vaulted `inventory/secrets/onepassword.yml`, and keeps them in memory; the token reaches the
+container as a file only root can read. The vaulted file needs `onepassword_host`, `onepassword_vault_id`, `onepassword_token` and
+`onepassword_validate_certs` for this, nothing else ([`inventory/secrets/README.md`](../../inventory/secrets/README.md)).
+
+**To renew the token,** change it in its 1Password item and run the deploy play again.
+
+Without 1Password, pass the values themselves from a vaulted file (`inventory/secrets/README.md` shows it). Without a certificate, `server`
+generates a self-signed one for the external URL's host (ten years). Clients then need that certificate
+(`pct exec <vmid> -- cat /etc/gitlab-mirror/gitlab-ca.pem`) in their trust store or in `http.sslCAInfo`. A certificate from your own CA goes in
+a vaulted file as `lxc_gitlab_mirror_tls_cert`, `_key` and, if Debian does not trust its issuer, `_ca`.
 
 ## Step 3 — Deploy the GitLab mirror LXC
 
@@ -73,13 +80,14 @@ Run it **on the node** that will host the CT, with a free CT id:
 ```bash
 export PROXMOX_TOKEN_ID='root@pam!ansible' PROXMOX_TOKEN_SECRET='…'
 ansible-playbook playbooks/deploy-gitlab-mirror.yml -e lxc_gitlab_mirror_vmid=<id> \
-  -e @inventory/secrets/gitlab-mirror.yml --ask-vault-pass
+  -e @inventory/secrets/onepassword.yml --ask-vault-pass
 ```
 
-The play creates the CT with its data mount, re-asserts the baseline, and writes `/etc/gitlab/gitlab.rb`. It then runs the first
-`gitlab-ctl reconfigure`, which takes several minutes. After that it creates the `mirror` group and the `mirror-bot` account and issues
-the bot's token. Last, it stores the GitHub token, writes the sync configuration and arms the weekly timer. It verifies GitLab's
-readiness, the bot's access, that GitHub accepts the token, and the timer. A second run reports `changed=0`.
+The play reads the credentials, creates the CT with its data mount, re-asserts the baseline, and writes `/etc/gitlab/gitlab.rb`. It then runs
+the first `gitlab-ctl reconfigure`, which takes several minutes. After that it creates the `mirror` group and the `mirror-bot` account and
+issues the bot's token. Last, it stores the GitHub token, writes the configuration, starts the fetch service and arms the weekly timer. It
+verifies GitLab's readiness, the bot's access, that GitHub accepts the token, that GitLab can fetch, and the timer. A second run reports
+`changed=0`.
 
 ## Step 4 — Dry run, then the first run
 
@@ -98,10 +106,18 @@ ansible-playbook playbooks/sync-gitlab-mirror.yml -e lxc_gitlab_mirror_sync_acti
 pct exec <vmid> -- journalctl -fu 'gitlab-mirror-sync@*'
 ```
 
-The first run takes days at the default concurrency. It can be interrupted (a reboot, `systemctl stop`) and resumes where it stopped,
-because every mirrored repository is recorded as it finishes. While it runs, the weekly timer does not start a second one. One
-repository, and what it names, can be mirrored at any time with
+The first run takes days at the default pace, on purpose (below). It can be interrupted (a reboot, `systemctl stop`): started again, it goes on
+where it stopped, because every mirrored repository is recorded as it finishes. While it runs, the weekly timer does not start a second one.
+One repository, and what it names, can be mirrored at any time with
 `-e lxc_gitlab_mirror_sync_action=repo -e lxc_gitlab_mirror_sync_repo=github.com/<owner>/<name>`.
+
+From then on it keeps itself up to date: once a week it asks GitHub what is new, and has GitLab fetch that and nothing else. A repository you
+star, one that an account you follow creates, a push, and a dependency that a push adds all come in with the next run. `pct exec <vmid> --
+gitlab-mirror-sync changes` lists what the last one brought.
+
+**The pace** is set to be a good guest on GitHub and on your own line: 20 git requests a minute to any one host
+(`lxc_gitlab_mirror_requests_per_minute`), two repositories at once (`lxc_gitlab_mirror_concurrency`), one of the large ones. To cap the
+bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
 
 ## Step 5 — Use it
 
@@ -110,8 +126,8 @@ repository, and what it names, can be mirrored at any time with
 - **Clone and build offline:** the `gitconfig` file in the `mirror/reports` project holds the `url.<mirror>.insteadOf` lines that point
   `github.com` (and every other mirrored host) at the mirror, including the few repositories whose GitLab path had to be escaped. Include it
   from your `~/.gitconfig` (`[include] path = …`). From then on, `git clone https://github.com/<owner>/<name>` fetches from the mirror.
-- **The weekly report:** `mirror/reports`, `latest.md` and `reports/<date>.md`: repositories added, updated, unchanged, failed, gone and
-  skipped, storage and growth, unresolved references (`unresolved.txt`), token expiry. A failed run, integrity errors, an expiring token
+- **The weekly report:** `mirror/reports`, `latest.md` and `reports/<date>.md`: repositories added and why, updated, failed, gone and
+  skipped, storage, unresolved references (`unresolved.txt`), token expiry. A failed run, a damaged repository, an expiring token
   or too many failures also open an issue there. GitLab mails it to the group's members once outgoing email is set up
   (`lxc_gitlab_mirror_gitlab_rb_extra`), and `lxc_gitlab_mirror_notify_webhook` receives it as JSON.
 

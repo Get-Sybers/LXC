@@ -9,6 +9,21 @@
     - /etc/subuid
     - /etc/subgid
   register: __lxc_guest_subid
+- name: "bind_mounts | Stat the directory each one is in"
+  ansible.builtin.stat:
+    path: "{{ item.value.source | dirname }}"
+  register: __lxc_guest_bind_parents
+  loop: "{{ lxc_guest_bind_mounts | dict2items }}"
+  loop_control:
+    label: "{{ item.value.source }}"
+- name: "bind_mounts | It is there: a pool that is not mounted is not replaced by the node's own disk"
+  ansible.builtin.assert:
+    that: __lxc_guest_bind_parents.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Not there on the node: {{ __lxc_guest_bind_parents.results | rejectattr('stat.exists') | map(attribute='item.value.source')
+      | map('dirname') | join(', ') }}. The last part of a source is created when it is absent, what it is in is not:
+      if that is on a pool, the pool is not mounted.
+    quiet: true
 # Owned by the guest's root, so root in the guest can hand subdirectories to its
 # service users, and 0755 so those users can reach theirs.
 - name: "bind_mounts | The directories exist on the node, owned by the guest's root"

@@ -4,14 +4,20 @@
   gather_facts: false
   become: true
   tasks:
-    - name: Place the sync program the role bakes (get_sybers.lxc.lxc_gitlab_mirror)
+    - name: Place the programs the role bakes (get_sybers.lxc.lxc_gitlab_mirror) and the rehearsal of the second
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../roles/lxc_gitlab_mirror/files/gitlab_mirror_sync.py"
-        dest: /usr/local/lib/gitlab_mirror_sync.py
+        src: "{{ item }}"
+        dest: "/usr/local/lib/{{ item | basename }}"
         owner: root
         group: root
         mode: "0644"
-    - name: Run its self-test
+      loop:
+        - "{{ playbook_dir }}/../../../roles/lxc_gitlab_mirror/files/gitlab_mirror_sync.py"
+        - "{{ playbook_dir }}/../../../roles/lxc_gitlab_mirror/files/gitlab_mirror_fetch.rb"
+        - "{{ playbook_dir }}/fetch_rehearsal.rb"
+      loop_control:
+        label: "{{ item | basename }}"
+    - name: Run the sync program's self-test
       ansible.builtin.command:
         argv:
           - python3
@@ -21,11 +27,27 @@
       register: __gitlab_mirror_selftest
       changed_when: false
       failed_when: false
-    - name: The self-test passed, the git round trip included
+    - name: The self-test passed, the rehearsal of weekly runs included
       ansible.builtin.assert:
         that:
           - __gitlab_mirror_selftest.rc == 0
-          - "'ok   round trip: overwritten main kept' in __gitlab_mirror_selftest.stdout"
-          - "'ok   round trip: a reference is mirrored, not followed' in __gitlab_mirror_selftest.stdout"
+          - "'ok   a new dependency comes in with the change that names it' in __gitlab_mirror_selftest.stdout"
+          - "'ok   nothing new: nothing is fetched from GitHub' in __gitlab_mirror_selftest.stdout"
         fail_msg: "{{ __gitlab_mirror_selftest.stdout_lines + __gitlab_mirror_selftest.stderr_lines }}"
+        quiet: true
+    - name: Rehearse the fetch program
+      ansible.builtin.command:
+        argv:
+          - ruby
+          - /usr/local/lib/fetch_rehearsal.rb
+          - /usr/local/lib/gitlab_mirror_fetch.rb
+      register: __gitlab_mirror_fetch_rehearsal
+      changed_when: false
+      failed_when: false
+    - name: The rehearsal passed
+      ansible.builtin.assert:
+        that:
+          - __gitlab_mirror_fetch_rehearsal.rc == 0
+          - "'ok   the program has no way to write to an upstream' in __gitlab_mirror_fetch_rehearsal.stdout"
+        fail_msg: "{{ __gitlab_mirror_fetch_rehearsal.stdout_lines + __gitlab_mirror_fetch_rehearsal.stderr_lines }}"
         quiet: true

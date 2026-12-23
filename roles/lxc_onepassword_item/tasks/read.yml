@@ -1,0 +1,28 @@
+---
+# Reads one field of one item, for a play that hands a credential kept in
+# 1Password to a service. The value is left in the fact lxc_onepassword_item_value,
+# in memory only; no task shows it.
+- name: "read | The Connect server answers, and the token reads the vault"
+  ansible.builtin.include_tasks: connection.yml
+- name: "read | Read the field (secret) — {{ lxc_onepassword_item_title }}"
+  onepassword.connect.field_info:
+    hostname: "{{ lxc_onepassword_item_host }}"
+    token: "{{ lxc_onepassword_item_token }}"
+    vault: "{{ lxc_onepassword_item_vault_id }}"
+    item: "{{ lxc_onepassword_item_title }}"
+    field: "{{ lxc_onepassword_item_field }}"
+  register: __lxc_onepassword_item_read
+  failed_when: false
+  no_log: true
+- name: "read | The item holds a value there"
+  ansible.builtin.assert:
+    that: __lxc_onepassword_item_read.field.value | default('', true) | length > 0
+    fail_msg: >-
+      The vault has no item '{{ lxc_onepassword_item_title }}' with a value in the
+      field '{{ lxc_onepassword_item_field }}'. Check the item's title, its field's
+      label, and that this Connect token may read its vault.
+    quiet: true
+- name: "read | Leave the value to the caller, in memory (secret)"
+  ansible.builtin.set_fact:
+    lxc_onepassword_item_value: "{{ __lxc_onepassword_item_read.field.value }}"
+  no_log: true

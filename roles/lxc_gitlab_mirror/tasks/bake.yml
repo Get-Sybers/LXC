@@ -4,10 +4,10 @@
 # state: no gitlab.rb, no reconfigure, no tokens, no service start. GitLab's
 # package installs without configuring itself when EXTERNAL_URL is unset (its
 # postinst skips the reconfigure on a fresh install), and the skip file below
-# makes that explicit. The timer is enabled by creating the timers.target.wants
-# link directly (what `systemctl enable` does) because systemd is not running in
+# makes that explicit. The units are enabled by creating their .wants
+# links directly (what `systemctl enable` does) because systemd is not running in
 # a chroot.
-- name: "bake | Install the tools the image carries (gh, git, git-lfs, python3, openssl, gpg)"
+- name: "bake | Install the tools the image carries (gh, git, python3, openssl, gpg)"
   ansible.builtin.apt:
     name: "{{ lxc_gitlab_mirror_bake_packages }}"
     state: present
@@ -217,7 +217,21 @@
     owner: root
     group: root
     mode: "0644"
-- name: "bake | Install its command"
+- name: "bake | Install the program GitLab fetches with (it runs inside GitLab)"
+  ansible.builtin.copy:
+    src: gitlab_mirror_fetch.rb
+    dest: "{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_fetch.rb"
+    owner: root
+    group: root
+    mode: "0644"
+- name: "bake | GitLab's own Ruby can read it"
+  ansible.builtin.command:
+    argv:
+      - /opt/gitlab/embedded/bin/ruby
+      - -c
+      - "{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_fetch.rb"
+  changed_when: false
+- name: "bake | Install the sync program's command"
   ansible.builtin.copy:
     content: |
       #!/bin/sh
@@ -243,22 +257,33 @@
     group: root
     mode: "0644"
   loop:
+    - gitlab-mirror-fetch.service
     - gitlab-mirror-sync@.service
     - gitlab-mirror-sync.timer
-- name: "bake | The timers.target.wants directory"
+- name: "bake | The directories that enable units"
   ansible.builtin.file:
-    path: /etc/systemd/system/timers.target.wants
+    path: "/etc/systemd/system/{{ item }}.wants"
     state: directory
     owner: root
     group: root
     mode: "0755"
-- name: "bake | Enable the weekly timer"
+  loop:
+    - multi-user.target
+    - timers.target
+- name: "bake | Enable the fetch service and the weekly timer (both wait for server to configure the guest)"
   ansible.builtin.file:
-    src: /etc/systemd/system/gitlab-mirror-sync.timer
-    dest: /etc/systemd/system/timers.target.wants/gitlab-mirror-sync.timer
+    src: "/etc/systemd/system/{{ item.unit }}"
+    dest: "/etc/systemd/system/{{ item.target }}.wants/{{ item.unit }}"
     state: link
     owner: root
     group: root
+  loop:
+    - unit: gitlab-mirror-fetch.service
+      target: multi-user.target
+    - unit: gitlab-mirror-sync.timer
+      target: timers.target
+  loop_control:
+    label: "{{ item.unit }}"
 - name: "bake | Remove the staging directory"
   ansible.builtin.file:
     path: "{{ lxc_gitlab_mirror_stage_dir }}"

@@ -84,13 +84,15 @@ afterwards. See `doc/howto/deploy-ghost9.md`.
 
 ## `gitlab-mirror.yml`
 
-Gives `playbooks/deploy-gitlab-mirror.yml` GitLab's initial administrator password and the read-only GitHub token the sync service
-reads your repositories, stars and follows with (and, optionally, a certificate for the mirror's host). There is no template for it in
-the repository: write it with these variables and encrypt it:
+Only for a site without 1Password, or to bring your own certificate. `playbooks/deploy-gitlab-mirror.yml` reads GitLab's initial
+administrator password and the read-only GitHub token from the 1Password items the inventory names, and is passed `onepassword.yml` (above)
+for that; of that file it uses `onepassword_host`, `onepassword_vault_id`, `onepassword_token` and `onepassword_validate_certs`. What this file
+sets wins over 1Password. There is no template for it in the repository: write it with the variables you need and encrypt it:
 
 ```bash
 cat > gitlab-mirror.yml <<'YAML'
 ---
+# Without 1Password: the credentials themselves.
 lxc_gitlab_mirror_root_password: "<GitLab's initial administrator password, 12 characters or more>"
 lxc_gitlab_mirror_github_token: "<the read-only GitHub token>"
 # Optional: a certificate for the external URL's host (PEM). Without one, a self-signed certificate is generated.

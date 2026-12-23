@@ -1,12 +1,9 @@
 ---
-# lxc_gitlab_mirror's sync program (roles/lxc_gitlab_mirror/files/
-# gitlab_mirror_sync.py, which get_sybers.lxc.lxc_gitlab_mirror bakes) on the
-# Debian substrate, with Debian's git: its self-test proves the reference
-# parsers, the GitLab path rule, and — on local repositories standing in for
-# GitHub and GitLab — that a branch deleted upstream is kept, that a force-push
-# and a moved tag keep their old tips as mirror-backup/ tags, and that an
-# unchanged repository pushes nothing. No network; nothing to be idempotent
-# about beyond the prepare.
+# lxc_gitlab_mirror's two programs, which get_sybers.lxc.lxc_gitlab_mirror bakes, on the Debian substrate with
+# Debian's git. The sync program's self-test proves the reference parsers, the GitLab path rule, and, on local
+# repositories standing in for GitHub and GitLab, that a new star, a change and the dependency a change adds come in
+# by themselves while nothing unchanged is fetched. fetch_rehearsal.rb runs the program GitLab fetches with against
+# stand-ins for the few GitLab classes it uses. No network; nothing to be idempotent about beyond the prepare.
 scenario:
   test_sequence:
     - dependency

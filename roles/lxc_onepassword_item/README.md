@@ -22,6 +22,14 @@ The credential-**mirror primitive**: upsert exactly one item into a self-hosted
 | `lxc_onepassword_item_category` | No | `api_credential` | Item category (`api_credential`, `password`, `database`, …). |
 | `lxc_onepassword_item_fields` | Yes | `[]` | List of `{label, value, field_type, section?}` (**values are secret**). |
 | `lxc_onepassword_item_state` | No | `present` | `present` upserts; `absent` removes. |
+| `lxc_onepassword_item_field` | No | `password` | For `read`: the label of the field to read. |
+
+## Reading a credential
+
+`tasks_from: read` is the other direction: it reads one field of one item, for a play that hands a credential kept in 1Password to a
+service. It makes the same checks, then leaves the value in the fact `lxc_onepassword_item_value`, in memory only. `deploy-gitlab-mirror.yml`
+gets its GitHub token this way: the token stays in 1Password, and the vaulted `inventory/secrets/onepassword.yml` holds only the access to
+the Connect server.
 
 ## Dependencies
 
