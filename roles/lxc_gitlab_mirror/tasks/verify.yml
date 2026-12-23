@@ -5,7 +5,8 @@
     headers:
       PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_bot_secret }}"
     ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
-    status_code: [200]
+    status_code:
+      - 200
   register: __lxc_gitlab_mirror_verify_gitlab
   changed_when: false
   check_mode: false
@@ -21,7 +22,12 @@
     quiet: true
 - name: "verify | The GitHub token is accepted (gh api user)"
   ansible.builtin.command:
-    argv: [gh, api, user, --jq, .login]
+    argv:
+      - gh
+      - api
+      - user
+      - --jq
+      - .login
   environment:
     GH_TOKEN: "{{ lxc_gitlab_mirror_github_token | trim }}"
     GH_PROMPT_DISABLED: "1"
@@ -41,7 +47,12 @@
     quiet: true
 - name: "verify | Read the timer's next run"
   ansible.builtin.command:
-    argv: [systemctl, show, gitlab-mirror-sync.timer, --property=NextElapseUSecRealtime, --property=ActiveState]
+    argv:
+      - systemctl
+      - show
+      - gitlab-mirror-sync.timer
+      - --property=NextElapseUSecRealtime
+      - --property=ActiveState
   register: __lxc_gitlab_mirror_verify_timer
   changed_when: false
   check_mode: false

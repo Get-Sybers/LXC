@@ -31,6 +31,19 @@
       this collection is unprivileged (doc/reference/hardened-lxc-premise.md); a
       service that needs a privileged container does not belong here.
     quiet: true
+- name: "preflight | Every bind mount names a node directory and a path in the guest"
+  ansible.builtin.assert:
+    that:
+      - item.key is match('^mp[0-9]+$')
+      - item.key not in lxc_guest_mounts
+      - item.value.source | default('') is match('^/[^,\s]+$')
+      - item.value.path | default('') is match('^/[^,\s]+$')
+    fail_msg: >-
+      lxc_guest_bind_mounts[{{ item.key }}] needs an mpN key that lxc_guest_mounts
+      does not use, an absolute source on the node and an absolute path in the
+      guest, neither with a comma or a space (got {{ item.value }}).
+    quiet: true
+  loop: "{{ lxc_guest_bind_mounts | dict2items }}"
 - name: "preflight | The pct binary is present (this role runs on a Proxmox VE node)"
   ansible.builtin.assert:
     that: __lxc_guest_pct.stat.exists

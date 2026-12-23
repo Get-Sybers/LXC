@@ -1,12 +1,10 @@
-# {{ ansible_managed }}
-# gitlab-rails runner: issue the administrator a token that lives one day, for
-# the role's bot.yml to drive GitLab's REST API with, and write it to a
-# root-only file. It is never printed. bot.yml revokes it when it is done.
-path = '{{ lxc_gitlab_mirror_config_dir }}/bootstrap-token'
+# gitlab-rails runner, from stdin: issue the administrator a token that lives one
+# day, for the role's bot.yml to drive GitLab's REST API with, and print it for
+# that task alone (no_log). bot.yml revokes it when it is done.
 root = User.find_by_username!('root')
 token = root.personal_access_tokens.create!(
   scopes: ['api'],
   name: 'get_sybers.lxc bootstrap',
   expires_at: 1.day.from_now
 )
-File.open(path, File::WRONLY | File::CREAT | File::TRUNC, 0o600) { |f| f.write(token.token) }
+puts token.token

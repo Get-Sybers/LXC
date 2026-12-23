@@ -11,7 +11,7 @@ lxc_gitlab_mirror_hostname: gitlab-mirror
 # gitlab-mirror/template.yml sets the same X.Y.Z for the bake): it names the
 # artifact, the release tag and the template marker, and server refuses a
 # guest baked at another. Raised with every change to the image.
-lxc_gitlab_mirror_template_version: "0.1.0"
+lxc_gitlab_mirror_template_version: "0.2.0"
 lxc_gitlab_mirror_template_name: "gitlab-mirror"
 lxc_gitlab_mirror_template_file: >-
   debian-13-gitlab-mirror_{{ lxc_gitlab_mirror_template_version }}_{{ lxc_gitlab_mirror_arch }}.tar.zst
@@ -25,9 +25,8 @@ lxc_gitlab_mirror_template_url: >-
   {{ lxc_template_release_base }}/gitlab-mirror/v{{ lxc_gitlab_mirror_template_version }}/{{ lxc_gitlab_mirror_template_file }}
 lxc_gitlab_mirror_template_checksum: ""
 lxc_gitlab_mirror_storage: "{{ lxc_storage }}"
-# GitLab's application and its PostgreSQL database live on the rootfs (40 GB
-# for the application plus 5 to 12 GB for the database); the repositories do
-# not — they live on the data volume below.
+# The rootfs carries GitLab's application, its logs and its caches. Everything
+# that has to outlive the CT lives under the data path below.
 lxc_gitlab_mirror_rootfs_gb: 64
 # GitLab's single-node baseline is 8 vCPU / 16 GB and it runs in 8 GB; for one
 # user with the bundled monitoring off, 4 vCPU and 8 GB is the starting point.
@@ -38,26 +37,40 @@ lxc_gitlab_mirror_memory_mb: 8192
 lxc_gitlab_mirror_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
 lxc_gitlab_mirror_nameserver: ""
 # Debian 13's systemd 257 needs nested namespaces; the CT stays unprivileged.
-lxc_gitlab_mirror_features: ["nesting=1"]
+lxc_gitlab_mirror_features:
+  - "nesting=1"
 lxc_gitlab_mirror_onboot: true
 lxc_gitlab_mirror_pool: ""
 lxc_gitlab_mirror_group: gitlab_mirror
 
-# --- The repository storage: its own volume, on storage that can grow -------
-# Every repository, LFS object and release file, and the sync service's state,
-# live under lxc_gitlab_mirror_data_path on a separate Proxmox mount point
-# (mp0). Put it on local SSD or a local ZFS pool (GitLab advises against NFS);
-# backup=1 keeps it in vzdump backups. The size is the storage budget's
-# ceiling: the estimate for the full pool is about 3 TB, within 1 to 14 TB, so
-# start near 4 TB and grow the volume (pct resize) after the first dry run.
+# --- The persistent data -----------------------------------------------------
+# Every repository, LFS object and release file, GitLab's database, the keys that
+# decrypt it, the certificate and the sync service's state live under
+# lxc_gitlab_mirror_data_path, on the mount point mp0. It is one of two things:
+#
+#   lxc_gitlab_mirror_data_host_dir   a directory on the node, mounted into the
+#       CT. It outlives the CT: destroying the CT leaves it, and a CT deployed
+#       again over it comes back as the same GitLab. vzdump does not cover it.
+#   lxc_gitlab_mirror_data_storage/_gb   (host_dir empty) a volume Proxmox
+#       creates with the CT and destroys with it; backup=1 puts it in vzdump
+#       backups and pct resize grows it.
+#
+# Either way local SSD or a local ZFS pool, never NFS (GitLab advises against it).
+lxc_gitlab_mirror_data_host_dir: ""
+# Nothing on the mirror's data is ever executed, whatever a mirrored repository holds.
+lxc_gitlab_mirror_data_host_options: "noatime;nodev;noexec;nosuid"
 lxc_gitlab_mirror_data_storage: "{{ lxc_storage }}"
 lxc_gitlab_mirror_data_gb: 4096
 lxc_gitlab_mirror_data_path: /srv/gitlab-mirror
 lxc_gitlab_mirror_data_backup: true
-lxc_gitlab_mirror_mounts:
-  mp0: >-
-    {{ lxc_gitlab_mirror_data_storage }}:{{ lxc_gitlab_mirror_data_gb }},mp={{ lxc_gitlab_mirror_data_path
-    }},backup={{ '1' if lxc_gitlab_mirror_data_backup | bool else '0' }}
+lxc_gitlab_mirror_mounts: >-
+  {{ {} if lxc_gitlab_mirror_data_host_dir | length > 0
+     else {'mp0': lxc_gitlab_mirror_data_storage ~ ':' ~ lxc_gitlab_mirror_data_gb ~ ',mp=' ~ lxc_gitlab_mirror_data_path
+                  ~ ',backup=' ~ ('1' if lxc_gitlab_mirror_data_backup | bool else '0')} }}
+lxc_gitlab_mirror_bind_mounts: >-
+  {{ {'mp0': {'source': lxc_gitlab_mirror_data_host_dir, 'path': lxc_gitlab_mirror_data_path,
+              'options': lxc_gitlab_mirror_data_host_options}}
+     if lxc_gitlab_mirror_data_host_dir | length > 0 else {} }}
 # server refuses to configure GitLab while the data path is not a mount point,
 # so a mistyped volume can never put terabytes on the rootfs.
 lxc_gitlab_mirror_require_data_mount: true
@@ -105,6 +118,19 @@ lxc_gitlab_mirror_config_dir: /etc/gitlab-mirror
 lxc_gitlab_mirror_sync_lib: /usr/local/lib/gitlab-mirror
 lxc_gitlab_mirror_sync_bin: /usr/local/sbin/gitlab-mirror-sync
 lxc_gitlab_mirror_state_dir: "{{ lxc_gitlab_mirror_data_path }}/sync"
+# Copies of what GitLab keeps under /etc/gitlab and cannot run its database
+# without (gitlab-secrets.json) or its users would notice (the certificate).
+# server puts them back in a CT that lacks them.
+lxc_gitlab_mirror_keep_dir: "{{ lxc_gitlab_mirror_data_path }}/config"
+lxc_gitlab_mirror_db_dir: "{{ lxc_gitlab_mirror_data_path }}/postgresql"
+# Fixed ids for every account that owns something on the persistent data, so a
+# later CT's accounts own it too.
+lxc_gitlab_mirror_uids:
+  git: 900
+  gitlab_www: 901
+  gitlab_redis: 902
+  gitlab_psql: 903
+  sync: 904
 lxc_gitlab_mirror_gitlab_ctl: /opt/gitlab/bin/gitlab-ctl
 # The markers server asserts before configuring anything.
 lxc_gitlab_mirror_baseline_marker: "{{ lxc_baseline_marker_path }}"
@@ -130,12 +156,37 @@ lxc_gitlab_mirror_tls_days: 3650
 lxc_gitlab_mirror_port: "{{ (lxc_gitlab_mirror_external_url | urlsplit('port')) or 443 }}"
 lxc_gitlab_mirror_allowed_sources: []
 lxc_gitlab_mirror_firewall_allow:
-  - { proto: tcp, port: "{{ lxc_gitlab_mirror_port }}", comment: "GitLab HTTPS" }
+  - proto: tcp
+    port: "{{ lxc_gitlab_mirror_port }}"
+    comment: "GitLab HTTPS"
 # Sized for one user on 8 GB: two Puma workers, a smaller Sidekiq, no bundled
 # Prometheus stack.
 lxc_gitlab_mirror_puma_workers: 2
 lxc_gitlab_mirror_sidekiq_concurrency: 10
 lxc_gitlab_mirror_time_zone: UTC
+# Whether a database commit waits for the disk. "off" may lose the last moments
+# before a power cut, never the database's consistency; the next run writes them
+# again. It is what makes a pool of hard disks fast enough.
+lxc_gitlab_mirror_db_synchronous_commit: "off"
+# Defects of old commits (a malformed date, an address without brackets) that
+# GitLab's object check would refuse a whole repository for. History is mirrored
+# as it is. The checks for objects that attack a client that clones them stay on.
+lxc_gitlab_mirror_fsck_ignore:
+  - badDate
+  - badDateOverflow
+  - badEmail
+  - badName
+  - duplicateEntries
+  - emptyName
+  - fullPathname
+  - largePathname
+  - missingEmail
+  - missingNameBeforeEmail
+  - missingSpaceBeforeEmail
+  - multipleAuthors
+  - nullSha1
+  - treeNotSorted
+  - zeroPaddedDate
 # Further gitlab.rb lines, appended verbatim (Ruby). Never a secret here.
 lxc_gitlab_mirror_gitlab_rb_extra: ""
 # The group every mirror project lives under, and the bot that writes it.
@@ -158,8 +209,8 @@ lxc_gitlab_mirror_budget_gb: 0
 # run stops before free space falls under half of it.
 lxc_gitlab_mirror_free_reserve_percent: 15
 # One repository larger than this is skipped (and reported) unless it matches
-# lxc_gitlab_mirror_size_allow.
-lxc_gitlab_mirror_max_repo_gb: 20
+# lxc_gitlab_mirror_size_allow. 0, the default: no limit.
+lxc_gitlab_mirror_max_repo_gb: 0
 lxc_gitlab_mirror_size_allow: []
 # Overrides of the computed pool: host/owner/name, shell-style globs allowed
 # (github.com/some-org/*). include is mirrored whatever its tier, size or the
@@ -169,6 +220,14 @@ lxc_gitlab_mirror_exclude: []
 lxc_gitlab_mirror_release_include: []
 # Hosts references are followed to; empty follows every public HTTPS git host.
 lxc_gitlab_mirror_reference_hosts: []
+# How far references are followed from the seed. 1: every repository that a seed
+# repository names is mirrored, and what those name in turn is not. 0: to the
+# end, which in practice is most of public GitHub.
+lxc_gitlab_mirror_reference_depth: 1
+# Whether a repository named only by a GitHub Actions workflow or an action's
+# `uses:` counts as a reference. (The workflow files are part of the history and
+# are mirrored with it either way; GitLab runs nothing.)
+lxc_gitlab_mirror_scan_workflows: false
 # Clones and fetches at once. GitHub publishes no limit for git traffic, so
 # this stays low.
 lxc_gitlab_mirror_concurrency: 2
@@ -192,6 +251,7 @@ lxc_gitlab_mirror_keep_work_clones: false
 lxc_gitlab_mirror_skip_recent_hours: 72
 lxc_gitlab_mirror_lfs: true
 lxc_gitlab_mirror_deps_dev_url: https://api.deps.dev/v3
+lxc_gitlab_mirror_galaxy_url: https://galaxy.ansible.com
 lxc_gitlab_mirror_deps_cache_days: 30
 # Further config.json keys, merged over the ones this role writes.
 lxc_gitlab_mirror_extra_config: {}

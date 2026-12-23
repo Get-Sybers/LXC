@@ -7,13 +7,15 @@ the gitlab-mirror-sync@.service units the role installs. Standard library only (
 The pool, rebuilt at the start of every run:
 
   seed        every repository the token's account owns (its own and those of the organisations it
-              administers), every repository it has starred, and every repository starred by each
-              account it follows. Discovery uses the gh CLI (`gh api`).
-  references  every repository mentioned by any repository in the pool: submodules, package
-              manifests and lockfiles (resolved to a source repository through deps.dev), GitHub
-              Actions `uses:` lines, and any repository URL in any text file at the default branch.
-              Followed to the end: each new repository is mirrored and scanned in turn, until no
-              new repository turns up.
+              administers), every repository it has starred, and, for each account it follows, every
+              public repository that account owns and every one it has starred. Discovery uses the
+              gh CLI (`gh api`).
+  references  every repository a pool repository names at its default branch: submodules, package
+              manifests and lockfiles, source imports (Go, Python, JavaScript/TypeScript), and any
+              repository URL or bare forge path (github.com/owner/name) in any text file. Package
+              names are resolved to a source repository through deps.dev and Ansible Galaxy.
+              Followed reference_depth levels from the seed (1: what the seed itself names; 0: to
+              the end). GitHub Actions workflows are not read unless scan_workflows is set.
 
 Each repository becomes a private GitLab project at mirror/<host>/<owner>/<name> with every branch,
 every tag and the full history. Nothing is ever removed or pruned: an overwritten branch or tag tip is
@@ -48,6 +50,7 @@ import fcntl
 import fnmatch
 import hashlib
 import heapq
+import http.client
 import json
 import os
 import re
@@ -74,9 +77,9 @@ TIER_INCLUDE = 0      # the manual include list
 TIER_OWNED = 0        # repositories the account owns
 TIER_STARRED = 1      # starred by the account
 TIER_OWNED_DEP = 2    # named directly by an owned repository
-TIER_FOLLOWED = 3     # starred by an account it follows
-TIER_DEEP = 4         # every other reference, at any depth
-TIER_NAMES = {0: "owned", 1: "starred", 2: "dependencies of owned", 3: "starred by followed", 4: "deeper dependencies"}
+TIER_FOLLOWED = 3     # owned or starred by an account it follows
+TIER_DEEP = 4         # every other reference
+TIER_NAMES = {0: "owned", 1: "starred", 2: "dependencies of owned", 3: "owned or starred by followed", 4: "other dependencies"}
 
 # The counters of a run's report, in its table's order (R3).
 REPORT_COUNTS = ("added", "updated", "unchanged", "failed", "gone", "dead", "skipped", "renamed", "corrupt")
@@ -95,12 +98,14 @@ DEFAULTS = {
     "github_token_file": "/etc/gitlab-mirror/github-token",
     "gitlab_token_file": "/etc/gitlab-mirror/gitlab-token",
     "budget_gb": 0,
-    "max_repo_gb": 20,
+    "max_repo_gb": 0,
     "size_allow": [],
     "include": [],
     "exclude": [],
     "release_include": [],
     "reference_hosts": [],
+    "reference_depth": 1,
+    "scan_workflows": False,
     "concurrency": 2,
     "max_scan_file_kb": 1024,
     "max_manifest_kb": 16384,
@@ -114,6 +119,7 @@ DEFAULTS = {
     "keep_work_clones": False,
     "skip_recent_hours": 72,
     "deps_dev_url": "https://api.deps.dev/v3",
+    "galaxy_url": "https://galaxy.ansible.com",
     "deps_cache_days": 30,
     "lfs": True,
 }
@@ -124,7 +130,13 @@ DEFAULTS = {
 # suffix, so a documentation link to https://example.org/docs/intro is never taken for a repository.
 FORGES = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "git.sr.ht", "gitea.com",
           "salsa.debian.org", "framagit.org", "gitee.com", "sourceforge.net"}
+# Forges whose repositories may sit in nested groups (host/group/subgroup/name).
+NESTED_FORGES = {"gitlab.com", "salsa.debian.org", "framagit.org"}
+# The first path segment after a nested forge's repository path, when a link goes deeper than the repository.
+FORGE_PAGES = {"-", "blob", "tree", "raw", "commit", "commits", "issues", "merge_requests", "wikis", "tags", "releases",
+               "blame", "archive", "compare", "branches", "graphs", "network", "pipelines", "badges", "jobs", "uploads"}
 HOST_ALIASES = {"www.github.com": "github.com", "raw.githubusercontent.com": "github.com",
+                "raw.github.com": "github.com", "codeload.github.com": "github.com",
                 "www.gitlab.com": "gitlab.com", "www.bitbucket.org": "bitbucket.org"}
 # First path segments of github.com that are site pages, not accounts.
 GITHUB_RESERVED = {
@@ -133,7 +145,13 @@ GITHUB_RESERVED = {
     "orgs", "organizations", "pricing", "pulls", "readme", "search", "security", "settings", "site", "sponsors",
     "topics", "trending", "users", "watching", "stars", "dashboard", "team", "teams", "copilot", "solutions",
     "resources", "premium-support", "git-guides", "mobile", "signup", "sessions", "password_reset", "assets",
+    "user-attachments", "advisories", "github-copilot", "edu", "nonprofit", "open-source", "partners", "newsroom",
 }
+GITHUB_OWNER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,38}$")
+# Names that are never a public git host: a repository's text must not be able to point the mirror at the LAN.
+PRIVATE_TLDS = {"local", "localdomain", "localhost", "lan", "home", "internal", "intranet", "corp", "private", "arpa",
+                "test", "example", "invalid"}
+EXAMPLE_HOSTS = {"example.com", "example.org", "example.net"}
 # Project paths GitLab refuses inside a group (its reserved routes).
 GITLAB_RESERVED_PROJECT = {"badges", "blame", "blob", "builds", "commits", "create", "create_dir", "edit", "files",
                            "find_file", "new", "preview", "raw", "refs", "tree", "update", "wikis", "-"}
@@ -142,7 +160,19 @@ URL_RE = re.compile(
     r"(?:(?:https?|git|ssh|git\+https|git\+ssh)://(?:[A-Za-z0-9_.%-]+@)?|git@)"
     r"(?P<host>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?[/:]"
     r"(?P<owner>~?[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+)(?P<rest>[^\s\"'`<>()\[\]{}|\\^]*)")
+# A forge path written without a scheme, as a Go import or a sentence does: github.com/owner/name.
+BARE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.@/%-])(?:www\.)?(?P<host>github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/"
+    r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+)(?P<rest>[^\s\"'`<>()\[\]{}|\\^]*)")
 SHORTHAND = re.compile(r"^(?:(?P<forge>github|gitlab|bitbucket):)?(?P<owner>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+?)(?:\.git)?(?:#.*)?$")
+
+
+def public_host(host: str) -> bool:
+    """A host name that can be a public git host: not an address, not a private or documentation name."""
+    labels = host.split(".")
+    if len(labels) < 2 or not re.search(r"[a-z]", labels[-1]) or labels[-1] in PRIVATE_TLDS:
+        return False
+    return ".".join(labels[-2:]) not in EXAMPLE_HOSTS
 
 
 def canonical(host: str, owner: str, name: str) -> str | None:
@@ -155,7 +185,9 @@ def canonical(host: str, owner: str, name: str) -> str | None:
     name = name.rstrip(".")
     if not owner or not name or owner in (".", "..") or name in (".", ".."):
         return None
-    if host == "github.com" and (owner in GITHUB_RESERVED or owner.startswith(".")):
+    if not public_host(host):
+        return None
+    if host == "github.com" and (owner in GITHUB_RESERVED or not GITHUB_OWNER.match(owner)):
         return None
     return f"{host}/{owner}/{name}"
 
@@ -171,10 +203,20 @@ def parse_url(text: str, git_context: bool = False) -> str | None:
 def _from_match(m: re.Match, git_context: bool) -> str | None:
     host = HOST_ALIASES.get(m["host"].lower(), m["host"].lower())
     name, rest = m["name"], m["rest"] or ""
+    if host == "api.github.com":
+        # api.github.com/repos/<owner>/<name>
+        seg = rest.lstrip("/").split("/", 1)[0].split("?", 1)[0]
+        return canonical("github.com", name, seg) if m["owner"] == "repos" and seg else None
     if host not in FORGES and not git_context and not name.lower().endswith(".git"):
         return None
-    if host == "github.com" and m["host"].lower() == "api.github.com":
-        return None
+    if host in NESTED_FORGES and not name.lower().endswith(".git"):
+        for seg in re.split(r"[?#]", rest, maxsplit=1)[0].strip("/").split("/"):
+            seg = seg.rstrip(".,;:!*")
+            if not seg or seg.lower() in FORGE_PAGES or not re.fullmatch(r"[A-Za-z0-9_.-]+", seg):
+                break
+            name = f"{name}/{seg}"
+            if seg.lower().endswith(".git"):
+                break
     if host == "sourceforge.net":
         # sourceforge.net/p/<project>/<repo> is the git layout; anything else is a page.
         if m["owner"] != "p":
@@ -189,10 +231,11 @@ def _from_match(m: re.Match, git_context: bool) -> str | None:
 def find_urls(text: str) -> set[str]:
     """Every repository a text file names (D2: README links, doc pages, comments, anything)."""
     found = set()
-    for m in URL_RE.finditer(text):
-        rid = _from_match(m, git_context=False)
-        if rid:
-            found.add(rid)
+    for rx in (URL_RE, BARE_RE):
+        for m in rx.finditer(text):
+            rid = _from_match(m, git_context=False)
+            if rid:
+                found.add(rid)
     return found
 
 
@@ -539,6 +582,89 @@ def parse_gitmodules(text: str, repos: set, _pkgs: set, base: str = "") -> None:
             repos.add(rid)
 
 
+# --- Source imports (D2) -------------------------------------------------------------------------------
+# An import names a package, not a repository, so it is resolved like a manifest's entry. Go, Python and
+# JavaScript/TypeScript are read because their import names lead to a package; a Java, C#, Rust or Ruby import
+# does not, and those languages' manifests are read instead.
+GO_IMPORT_BLOCK = re.compile(r"^import\s*\((.*?)^\)", re.M | re.S)
+GO_IMPORT_LINE = re.compile(r"""^import\s+(?:[\w.]+\s+)?"([^"\s]+)\"""", re.M)
+PY_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[\w.]*[ \t]+import\b|import[ \t]+([A-Za-z_][\w., \t]*))", re.M)
+JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\brequire\(\s*|\bimport\(\s*|\bimport\s+)['"]([^'"\s]+)['"]""")
+NPM_NAME = re.compile(r"^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$")
+JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte")
+NODE_BUILTINS = {
+    "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram", "dns",
+    "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks",
+    "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers", "tls",
+    "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"}
+# Python 2's standard library and other names that are never a PyPI package.
+PY_NOT_PACKAGES = set(sys.stdlib_module_names) | {
+    "BaseHTTPServer", "ConfigParser", "Cookie", "HTMLParser", "Queue", "SimpleHTTPServer", "SocketServer", "StringIO",
+    "Tkinter", "__builtin__", "cPickle", "cStringIO", "commands", "cookielib", "distutils", "httplib", "imp", "md5",
+    "sets", "sha", "thread", "tkMessageBox", "ttk", "urllib2", "urlparse", "xmlrpclib", "asyncore", "asynchat", "smtpd",
+    "google", "setup", "tests", "test", "utils", "config", "main"}
+# Imports whose PyPI name differs.
+PY_IMPORT_NAMES = {
+    "Crypto": "pycryptodome", "Cryptodome": "pycryptodomex", "Evtx": "python-evtx", "Levenshtein": "levenshtein",
+    "MySQLdb": "mysqlclient", "OpenGL": "pyopengl", "OpenSSL": "pyopenssl", "PIL": "pillow", "Registry": "python-registry",
+    "attr": "attrs", "bs4": "beautifulsoup4", "cv2": "opencv-python", "dateutil": "python-dateutil",
+    "discord": "discord-py", "dns": "dnspython", "docx": "python-docx", "dotenv": "python-dotenv",
+    "elftools": "pyelftools", "fitz": "pymupdf", "gi": "pygobject", "git": "gitpython", "github": "pygithub",
+    "jose": "python-jose", "jwt": "pyjwt", "kafka": "kafka-python", "ldap": "python-ldap", "magic": "python-magic",
+    "mpl_toolkits": "matplotlib", "multipart": "python-multipart", "nacl": "pynacl", "pkg_resources": "setuptools",
+    "pptx": "python-pptx", "pylab": "matplotlib", "pythoncom": "pywin32", "pywintypes": "pywin32",
+    "rest_framework": "djangorestframework", "ruamel": "ruamel-yaml", "serial": "pyserial", "skimage": "scikit-image",
+    "sklearn": "scikit-learn", "slugify": "python-slugify", "socks": "pysocks", "telegram": "python-telegram-bot",
+    "usb": "pyusb", "websocket": "websocket-client", "win32api": "pywin32", "win32com": "pywin32", "win32con": "pywin32",
+    "win32file": "pywin32", "wx": "wxpython", "yaml": "pyyaml", "yara": "yara-python", "zmq": "pyzmq"}
+
+
+def go_imports(text: str, repos: set, pkgs: set) -> None:
+    paths = GO_IMPORT_LINE.findall(text)
+    for block in GO_IMPORT_BLOCK.findall(text):
+        paths += re.findall(r'"([^"\s]+)"', block)
+    for path in paths:
+        if "." in path.split("/", 1)[0] and "/" in path:
+            go_module(path, repos, pkgs)
+
+
+def python_imports(text: str) -> set[str]:
+    """The top-level modules a Python file imports; the caller drops the repository's own."""
+    found = set()
+    for m in PY_IMPORT.finditer(text):
+        names = [m[1]] if m[1] else [part.split()[0].split(".")[0] for part in m[2].split(",") if part.split()]
+        found |= {n for n in names if n and n not in PY_NOT_PACKAGES and not n.startswith("_")}
+    return found
+
+
+def js_imports(text: str, pkgs: set) -> None:
+    for spec in JS_IMPORT.findall(text):
+        name = "/".join(spec.split("/")[:2 if spec.startswith("@") else 1])
+        if ":" not in spec and NPM_NAME.match(name) and name not in NODE_BUILTINS and not name.startswith(("~", "-")):
+            pkgs.add(("NPM", name))
+
+
+GALAXY_NAME = re.compile(r"""^\s*(?:-\s*)?(?:(name|src|role)\s*:\s*)?['"]?([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)['"]?\s*(:.*)?(?:\s#.*)?$""")
+
+
+def parse_ansible_requirements(text: str, _repos: set, pkgs: set) -> None:
+    """requirements.yml (collections and roles) and galaxy.yml's dependencies. Read by line, since the standard
+    library has no YAML; a git URL in either is found by the URL scan every text file gets."""
+    section = "roles"
+    for line in text.splitlines():
+        top = re.match(r"^([A-Za-z_]+)\s*:", line)
+        if top:
+            section = top[1]
+            continue
+        m = GALAXY_NAME.match(line)
+        if not m or section not in ("collections", "roles", "dependencies"):
+            continue
+        mapping = m[3] is not None
+        if mapping != (section == "dependencies") or not (mapping or m[1] or line.lstrip().startswith("-")):
+            continue
+        pkgs.add(("GALAXY-ROLE" if section == "roles" else "GALAXY", m[2].lower() if section != "roles" else m[2]))
+
+
 def manifest_parser(path: str):
     """The parser for a file by its path, or None for a file only the URL scan reads."""
     name = path.rsplit("/", 1)[-1]
@@ -553,6 +679,8 @@ def manifest_parser(path: str):
         "gemfile.lock": parse_gemfile_lock, "packages.config": parse_nuget, "directory.packages.props": parse_nuget,
         "pom.xml": parse_pom, "build.gradle": parse_gradle, "build.gradle.kts": parse_gradle,
         "package.resolved": parse_swift_resolved, "package.swift": parse_swift_package,
+        "requirements.yml": parse_ansible_requirements, "requirements.yaml": parse_ansible_requirements,
+        "galaxy.yml": parse_ansible_requirements,
     }
     if low in table:
         return table[low]
@@ -565,13 +693,22 @@ def manifest_parser(path: str):
     return None
 
 
+def is_workflow(path: str) -> bool:
+    return path.startswith(".github/workflows/")
+
+
 # --- Small helpers ------------------------------------------------------------------------------------
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def printable(text: str) -> str:
+    """text with any byte git reported that is not UTF-8 replaced: the journal and the database take UTF-8 only."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def log(msg: str) -> None:
-    print(msg, flush=True)
+    print(printable(msg), flush=True)
 
 
 def human(nbytes: float) -> str:
@@ -606,6 +743,14 @@ def read_secret(name: str, fallback: str) -> str:
 
 class RunError(Exception):
     """A failure that stops the whole run (A6: a rejected token fails it loudly)."""
+
+
+class HTTPStatusError(RunError):
+    """GitHub answered a listing with something other than 200."""
+
+
+class LookupUnavailable(Exception):
+    """A package index did not answer: the name is neither resolved nor known to have no repository."""
 
 
 # --- State (S4, D7, R2): one SQLite database ----------------------------------------------------------
@@ -704,8 +849,13 @@ class GitHub:
             with self.lock:
                 self.calls += 1
             status, headers, body = self._split(proc.stdout)
-            if status == 0:
-                raise RunError(f"gh api {path} gave no answer: {proc.stderr.strip()[:300]}")
+            if status == 0 or status >= 500:
+                # An outage at GitHub or on the way there: wait it out before giving up on a run of days.
+                if attempt < 5:
+                    time.sleep(10 * 2 ** attempt)
+                    continue
+                if status == 0:
+                    raise RunError(f"gh api {path} gave no answer: {proc.stderr.strip()[:300]}")
             if status == 401:
                 raise RunError("GitHub rejected the token (HTTP 401); renew it in the vaulted secrets file and re-run the server entry point")
             retry_after = int(headers.get("retry-after", "0") or 0)
@@ -745,16 +895,18 @@ class GitHub:
         time.sleep(min(delay, 3700))
 
     def pages(self, path: str):
+        # The Link header says whether a page follows: GitHub filters blocked repositories out after it cuts
+        # the pages, so a page may hold fewer than 100 entries and not be the last.
         sep = "&" if "?" in path else "?"
         page = 1
         while True:
-            status, _headers, body = self.api(f"{path}{sep}per_page=100&page={page}")
+            status, headers, body = self.api(f"{path}{sep}per_page=100&page={page}")
             if status != 200 or not isinstance(body, list):
                 if status != 200:
-                    raise RunError(f"gh api {path}: HTTP {status}")
+                    raise HTTPStatusError(f"gh api {path}: HTTP {status}")
                 return
             yield from body
-            if len(body) < 100:
+            if 'rel="next"' not in headers.get("link", ""):
                 return
             page += 1
 
@@ -835,29 +987,51 @@ class GitLab:
         return body
 
 
-# --- deps.dev resolution (D3) ------------------------------------------------------------------------
+# --- Package resolution: deps.dev and Ansible Galaxy (D3) ---------------------------------------------
 class DepsDev:
-    def __init__(self, base: str, state: State, cache_days: int):
+    WORKERS = 8
+
+    def __init__(self, base: str, state: State, cache_days: int, galaxy: str = DEFAULTS["galaxy_url"]):
         self.base = base.rstrip("/")
+        self.galaxy = galaxy.rstrip("/")
         self.state = state
         self.cache_days = cache_days
         self.ctx = ssl.create_default_context()
 
-    def _get(self, path: str):
+    def _get(self, url: str):
+        """The JSON at url, None when the index says there is none. An index that does not answer raises: the
+        caller must not record that as 'this package has no repository'."""
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(self.base + path, context=self.ctx, timeout=60) as resp:
+                with urllib.request.urlopen(url, context=self.ctx, timeout=60) as resp:
                     return _json(resp.read().decode())
             except urllib.error.HTTPError as err:
-                if err.code == 404:
+                if err.code not in (429, 500, 502, 503, 504):
                     return None
-                if attempt < 3 and err.code in (429, 500, 502, 503, 504):
-                    time.sleep(5 * (attempt + 1))
-                    continue
-                return None
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
-                time.sleep(5 * (attempt + 1))
-        return None
+            except (OSError, http.client.HTTPException, ValueError):
+                pass
+            time.sleep(5 * (attempt + 1))
+        raise LookupUnavailable(url)
+
+    def resolve_all(self, pkgs: set[tuple[str, str]]) -> tuple[set[str], set[str], bool]:
+        """(repositories, names without one, whether every name got an answer)."""
+        found: set[str] = set()
+        unresolved: set[str] = set()
+        complete = True
+
+        def one(pkg: tuple[str, str]):
+            try:
+                return pkg, self.resolve(*pkg)
+            except LookupUnavailable:
+                return pkg, None
+        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
+            for (system, name), repo in pool.map(one, sorted(pkgs)):
+                if repo:
+                    found.add(repo)
+                else:
+                    unresolved.add(f"{system.lower()}:{name}" + (" (no answer; tried again next run)" if repo is None else ""))
+                    complete = complete and repo is not None
+        return found, unresolved, complete
 
     def resolve(self, system: str, name: str) -> str | None:
         """host/owner/name of a package's source repository, '' for none, cached locally."""
@@ -872,17 +1046,43 @@ class DepsDev:
         return repo
 
     def _lookup(self, system: str, name: str) -> str:
+        if system == "GALAXY":
+            return self._collection(*name.split(".", 1))
+        if system == "GALAXY-ROLE":
+            return self._role(*name.split(".", 1))
+        if system == "GO":
+            # An import path may go deeper than its module: golang.org/x/net/http2 is in golang.org/x/net.
+            parts = name.split("/")
+            return next((repo for end in range(len(parts), 1, -1) if (repo := self._package(system, "/".join(parts[:end])))), "")
+        return self._package(system, name)
+
+    def _collection(self, namespace: str, name: str) -> str:
+        info = self._get(f"{self.galaxy}/api/v3/plugin/ansible/content/published/collections/index/{namespace}/{name}/")
+        version = ((info or {}).get("highest_version") or {}).get("version")
+        if not version:
+            return ""
+        detail = self._get(f"{self.galaxy}/api/v3/plugin/ansible/content/published/collections/index/{namespace}/{name}/versions/{version}/")
+        return parse_url(((detail or {}).get("metadata") or {}).get("repository") or "", git_context=True) or ""
+
+    def _role(self, owner: str, name: str) -> str:
+        query = urllib.parse.urlencode({"owner__username": owner, "name": name})
+        found = (self._get(f"{self.galaxy}/api/v1/roles/?{query}") or {}).get("results") or []
+        if not found or not found[0].get("github_user") or not found[0].get("github_repo"):
+            return ""
+        return canonical("github.com", found[0]["github_user"], found[0]["github_repo"]) or ""
+
+    def _package(self, system: str, name: str) -> str:
         pkg = urllib.parse.quote(name, safe="")
-        info = self._get(f"/systems/{system}/packages/{pkg}")
+        info = self._get(f"{self.base}/systems/{system}/packages/{pkg}")
         versions = (info or {}).get("versions") or []
         if not versions:
             return ""
         default = next((v for v in versions if v.get("isDefault")), versions[-1])
         version = urllib.parse.quote(default["versionKey"]["version"], safe="")
-        detail = self._get(f"/systems/{system}/packages/{pkg}/versions/{version}") or {}
+        detail = self._get(f"{self.base}/systems/{system}/packages/{pkg}/versions/{version}") or {}
         for proj in detail.get("relatedProjects") or []:
             if proj.get("relationType") == "SOURCE_REPO":
-                parts = proj.get("projectKey", {}).get("id", "").split("/")
+                parts = proj.get("projectKey", {}).get("id", "").split("/", 2)
                 if len(parts) == 3:
                     return canonical(*parts) or ""
         for link in detail.get("links") or []:
@@ -893,7 +1093,9 @@ class DepsDev:
 
 # --- Git ------------------------------------------------------------------------------------------------
 def git(args: list[str], cwd: Path | None, env: dict, check: bool = True, timeout: int = 6 * 3600) -> subprocess.CompletedProcess:
-    proc = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=timeout)
+    # Paths and ref names are bytes: one that is not UTF-8 passes through instead of failing the repository.
+    proc = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="surrogateescape",
+                          check=False, timeout=timeout)
     if check and proc.returncode != 0:
         raise RuntimeError(f"git {args[0]}: {proc.stderr.strip()[-600:]}")
     return proc
@@ -904,10 +1106,13 @@ def refs_of(git_dir: Path, env: dict, prefix: str) -> dict[str, str]:
     return {line.split(" ", 1)[1]: line.split(" ", 1)[0] for line in out.splitlines() if " " in line}
 
 
-def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: int, max_manifest: int):
-    """Every repository and package the tree at commit names (D1, D2). Reads the local clone only."""
+def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: int, max_manifest: int, workflows: bool = False):
+    """Every repository and package the tree at commit names (D1, D2). Reads the local clone only.
+    GitHub Actions workflows, and what an action.yml uses, are left out unless workflows is set."""
     repos: set[str] = set()
     pkgs: set[tuple[str, str]] = set()
+    modules: set[str] = set()
+    own_modules: set[str] = set()
     listing = git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit], git_dir, env).stdout
     wanted = []
     for entry in listing.split("\0"):
@@ -915,9 +1120,14 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
             continue
         meta, path = entry.split("\t", 1)
         mode, kind, sha, size = meta.split()
-        if kind != "blob" or mode == "120000" or size == "-":
+        if kind != "blob" or mode == "120000" or size == "-" or (is_workflow(path) and not workflows):
             continue
+        # A Python import of the repository's own module or package is not a dependency.
+        if path.endswith(".py"):
+            own_modules.update(path[:-3].split("/"))
         parser = manifest_parser(path)
+        if parser is parse_actions and not workflows:
+            parser = None
         limit = max_manifest if parser or path == ".gitmodules" else max_text
         if int(size) <= limit:
             wanted.append((path, sha, parser))
@@ -939,8 +1149,19 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
             if path == ".gitmodules":
                 parse_gitmodules(text, repos, pkgs, base_url)
             elif parser:
-                parser(text, repos, pkgs)
+                try:
+                    parser(text, repos, pkgs)
+                except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as err:
+                    # A manifest with an unexpected shape loses its package names only; its URLs are in already.
+                    log(f"{base_url}: {path} not read as a manifest: {err}")
+            elif path.endswith(".py"):
+                modules |= python_imports(text)
+            elif path.endswith(".go"):
+                go_imports(text, repos, pkgs)
+            elif path.endswith(JS_SUFFIXES) and "node_modules/" not in path:
+                js_imports(text, pkgs)
         cat.stdin.close()
+    pkgs |= {("PYPI", PY_IMPORT_NAMES.get(m, re.sub(r"[-_.]+", "-", m).lower())) for m in modules - own_modules}
     return repos, pkgs
 
 
@@ -956,6 +1177,8 @@ class Result:
     unresolved: set = dataclasses.field(default_factory=set)
     stored_bytes: int = 0
     fsck_error: str = ""
+    scanned_commit: str = ""
+    warning: str = ""
     meta: dict = dataclasses.field(default_factory=dict)
 
 
@@ -969,13 +1192,14 @@ class Engine:
         self.state = State(self.state_dir / "state.sqlite3")
         self.gh = GitHub(read_secret("github-token", cfg["github_token_file"]), self.state_dir / "gh")
         self.gl = None if dry else GitLab(cfg["gitlab_url"], read_secret("gitlab-token", cfg["gitlab_token_file"]), cfg["gitlab_ca_file"])
-        self.deps = DepsDev(cfg["deps_dev_url"], self.state, int(cfg["deps_cache_days"]))
+        self.deps = DepsDev(cfg["deps_dev_url"], self.state, int(cfg["deps_cache_days"]), cfg["galaxy_url"])
         self.groups: dict[str, int] = {}
         self.group_lock = threading.Lock()
         self.stats = {k: 0 for k in REPORT_COUNTS}
         self.skipped: list[str] = []
         self.failures: list[str] = []
         self.corrupt: list[str] = []
+        self.warnings: list[str] = []
         self.week = dt.date.today().isocalendar()[1]
         self.login = ""
         self.halt_new = False
@@ -1006,10 +1230,17 @@ class Engine:
                     add(item, TIER_OWNED, "owned", org)
         for item in self.gh.pages("user/starred"):
             add(item, TIER_STARRED, "starred", self.login)
-        for followed in self.gh.pages("user/following"):
-            for item in self.gh.pages(f"users/{followed['login']}/starred"):
-                add(item, TIER_FOLLOWED, "starred-by", followed["login"])
-        log(f"seed: {len(seed)} repositories from {self.login}, its organisations, its stars and the stars of the accounts it follows")
+        for followed in [f["login"] for f in self.gh.pages("user/following")]:
+            for kind, path in (("owned-by", f"users/{followed}/repos?type=owner"), ("starred-by", f"users/{followed}/starred")):
+                try:
+                    for item in self.gh.pages(path):
+                        add(item, TIER_FOLLOWED, kind, followed)
+                except HTTPStatusError as err:
+                    # One suspended or renamed account does not stop the run; what is mirrored from it stays.
+                    self.warnings.append(f"{followed}: {err}")
+                    log(f"seed: {followed}: {err}")
+        log(f"seed: {len(seed)} repositories from {self.login}, its organisations, its stars, and the repositories and "
+            "stars of the accounts it follows")
         return seed
 
     # One repository ---------------------------------------------------------------------------------
@@ -1020,7 +1251,9 @@ class Engine:
             (f"http.{gl_url}.extraHeader", f"Authorization: Basic {auth}"),
             ("credential.https://github.com.helper", ""),
             ("credential.https://github.com.helper", "!gh auth git-credential"),
-            ("http.postBuffer", "524288000"),
+            # A host that stops sending does not hold a worker for the whole timeout.
+            ("http.lowSpeedLimit", "1000"),
+            ("http.lowSpeedTime", "300"),
             ("core.askPass", "true"),
             ("protocol.file.allow", "never"),
         ]
@@ -1044,14 +1277,19 @@ class Engine:
     def mirror_one(self, rid: str) -> Result:
         last = ""
         for attempt in range(int(self.cfg["attempts"])):
+            if attempt:
+                time.sleep(min(30 * 2 ** (attempt - 1), 600))
             try:
                 return self._mirror_one(rid)
             except subprocess.TimeoutExpired:
                 last = "timed out"
-            except (RuntimeError, OSError, ValueError, KeyError) as err:
+            except HTTPStatusError as err:
                 last = str(err)
-            time.sleep(min(30 * (2 ** attempt), 600))
-        return Result(rid, "failing", error=last[-600:])
+            except RunError:
+                raise
+            except Exception as err:  # noqa: BLE001 - whatever one repository does, the run goes on
+                last = f"{type(err).__name__}: {err}"
+        return Result(rid, "failing", error=printable(last[-600:]))
 
     def _mirror_one(self, rid: str) -> Result:
         row = self.state.repo(rid)
@@ -1069,17 +1307,35 @@ class Engine:
                 self.state.update(rid, gitlab_path=gl_path, project_id=existing["id"])
                 row = self.state.repo(rid)
                 new = False
-        if host == "github.com" and new:
+        # Until a repository has been mirrored once, GitHub is asked about it first.
+        first = new or not row["last_ok"]
+        if host == "github.com" and first:
             status, meta = self.github_meta(rid)
-            if status in (404, 451):
+            if status in (404, 451) or status == 403 and "block" in meta:
                 return Result(rid, "upstream-gone", error=f"GitHub answers HTTP {status} (a dead or taken-down reference)")
-            if status != 200:
+            if status == 403:
+                # An organisation may refuse fine-grained tokens in the API, for its public repositories too.
+                # Git asks for no token there, so the clone goes ahead without what the API would have said.
+                meta = {}
+            elif status != 200:
                 raise RuntimeError(f"GitHub answered HTTP {status} for {rid}")
-            canon = canonical("github.com", *meta["full_name"].split("/", 1))
+            canon = canonical("github.com", *meta["full_name"].split("/", 1)) if meta else None
             if canon and canon != rid:
                 return Result(rid, "renamed", canonical=canon, meta=meta)
-            default_branch = meta.get("default_branch")
+            default_branch = meta.get("default_branch") or default_branch
+            skip = self.fits(rid, int(meta.get("size") or 0) * 1024) if new else ""
+            if skip:
+                return Result(rid, skip, error=f"{human(int(meta.get('size') or 0) * 1024)} as GitHub reports it", meta=meta)
         env = self.git_env()
+        if host != "github.com" and new:
+            # A link to another host is often dead: one quick look decides, before any clone and any retry.
+            try:
+                probe = git(["ls-remote", "--symref", url, "HEAD"], None, env, check=False, timeout=90)
+                dead = probe.stderr.strip()[-300:] if probe.returncode != 0 else ""
+            except subprocess.TimeoutExpired:
+                dead = "no answer within 90 seconds"
+            if dead:
+                return Result(rid, "upstream-gone", error=f"not a readable git repository: {dead}")
         work_root = self.state_dir / "work"
         work_root.mkdir(exist_ok=True)
         git_dir = work_root / (hashlib.sha256(rid.encode()).hexdigest()[:20] + ".git")
@@ -1118,7 +1374,7 @@ class Engine:
             upstream = refs_of(git_dir, env, "refs/up/")
             if not upstream:
                 return Result(rid, "pending" if new else "current", error="the upstream repository is empty")
-            changed = self._apply(git_dir, env, before, upstream)
+            changed, replaced = self._apply(git_dir, env, before, upstream)
             for ref in upstream:
                 git(["update-ref", "-d", ref], git_dir, env)
             if new:
@@ -1129,25 +1385,26 @@ class Engine:
                 project = self.ensure_project(gl_path, rid, meta)
             else:
                 project = {"id": row["project_id"]}
-            if changed or new:
-                self._push(git_dir, env, gl_url, project["id"])
-            if self.cfg["lfs"] and shutil.which("git-lfs") and default_branch:
-                self._lfs(git_dir, env, url, gl_url, default_branch)
-            if default_branch and new:
+            # LFS objects go first: GitLab refuses a push whose LFS pointers have no object.
+            warning = ""
+            if self.cfg["lfs"] and shutil.which("git-lfs") and default_branch and (changed or first):
+                warning = self._lfs(git_dir, env, url, gl_url, default_branch)
+            if changed or first:
+                self._push(git_dir, env, gl_url, project["id"], replaced)
+            if default_branch and first:
                 self.gl.call("PUT", f"/projects/{project['id']}", {"default_branch": default_branch})
             refs: set[str] = set()
             unresolved: set[str] = set()
             commit = refs_of(git_dir, env, f"refs/heads/{default_branch}").get(f"refs/heads/{default_branch}") if default_branch else None
-            if commit and (new or not row["scanned_commit"] or row["scanned_commit"] != commit):
+            scanned = ""
+            row = self.state.repo(rid) or row
+            if commit and self.follows(row["depth"] if row else 0) and (row is None or row["scanned_commit"] != commit):
                 refs, pkgs = scan_tree(git_dir, env, commit, url, int(self.cfg["max_scan_file_kb"]) * 1024,
-                                       int(self.cfg["max_manifest_kb"]) * 1024)
-                for system, name in sorted(pkgs):
-                    found = self.deps.resolve(system, name)
-                    if found:
-                        refs.add(found)
-                    else:
-                        unresolved.add(f"{system.lower()}:{name}")
+                                       int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
+                found, unresolved, complete = self.deps.resolve_all(pkgs)
+                refs |= found
                 refs.discard(rid)
+                scanned = commit if complete else ""
             if glob_match(rid, self.cfg["release_include"]) and host == "github.com":
                 self._releases(rid, project["id"])
             stats = (self.gl.project(gl_path) or {}).get("statistics") or {}
@@ -1155,9 +1412,8 @@ class Engine:
             if not stored:
                 stored = sum(f.stat().st_size for f in git_dir.rglob("*") if f.is_file())
             res = Result(rid, "current", added=new, changed=changed, refs=refs, unresolved=unresolved,
-                         stored_bytes=stored, fsck_error=fsck_error, meta=meta)
+                         stored_bytes=stored, fsck_error=fsck_error, scanned_commit=scanned, warning=warning, meta=meta)
             self.state.update(rid, gitlab_path=gl_path, project_id=project["id"], default_branch=default_branch,
-                              scanned_commit=commit or (row["scanned_commit"] if row else None),
                               private=int(bool(meta.get("private", row["private"] if row else 0))),
                               upstream_kb=meta.get("size", row["upstream_kb"] if row else None))
             return res
@@ -1165,11 +1421,30 @@ class Engine:
             if not self.cfg["keep_work_clones"]:
                 shutil.rmtree(git_dir, ignore_errors=True)
 
-    def _apply(self, git_dir: Path, env: dict, before: dict, upstream: dict) -> bool:
-        """Move local branches and tags to the upstream tips (M1), never deleting one, and keep every
-        overwritten tip as a mirror-backup/<UTC time>/<heads|tags>/<name> tag (M3)."""
+    def follows(self, depth: int) -> bool:
+        """Whether what a repository at this depth names joins the pool (reference_depth; 0: always)."""
+        limit = int(self.cfg["reference_depth"])
+        return not limit or depth < limit
+
+    def _apply(self, git_dir: Path, env: dict, before: dict, upstream: dict) -> tuple[bool, list[str]]:
+        """Move local branches and tags to the upstream tips (M1), never dropping one, and keep every
+        overwritten tip as a mirror-backup/<UTC time>/<heads|tags>/<name> tag (M3). Git cannot hold both a
+        and a/b, so when upstream replaces one with the other the old name lives on as its backup tag only;
+        those names are returned, for the push to delete."""
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         changed = False
+        wanted = {f"refs/{ref[len('refs/up/'):]}" for ref in upstream}
+        parents = {ref[:i] for ref in wanted for i, char in enumerate(ref) if char == "/"}
+        replaced = []
+        for ref, old in before.items():
+            if not ref.startswith(("refs/heads/", "refs/tags/")) or ref in wanted or ref.startswith("refs/tags/mirror-backup/"):
+                continue
+            segments = ref.split("/")
+            if ref in parents or any("/".join(segments[:n]) in wanted for n in range(3, len(segments))):
+                git(["update-ref", f"refs/tags/mirror-backup/{stamp}/{ref[len('refs/'):]}", old], git_dir, env)
+                git(["update-ref", "-d", ref], git_dir, env)
+                replaced.append(ref)
+                changed = True
         for up_ref, new in upstream.items():
             kind, name = up_ref[len("refs/up/"):].split("/", 1)
             local = f"refs/{kind}/{name}"
@@ -1182,9 +1457,13 @@ class Engine:
                 if not ff:
                     git(["update-ref", f"refs/tags/mirror-backup/{stamp}/{kind}/{name}", old], git_dir, env)
             git(["update-ref", local, new], git_dir, env)
-        return changed
+        return changed, replaced
 
-    def _push(self, git_dir: Path, env: dict, gl_url: str, project_id: int) -> None:
+    def _push(self, git_dir: Path, env: dict, gl_url: str, project_id: int, replaced: list[str]) -> None:
+        if replaced:
+            # Their backup tags first, so no moment exists at which GitLab holds neither.
+            git(["push", "--quiet", "--force", gl_url, "refs/tags/mirror-backup/*:refs/tags/mirror-backup/*"], git_dir, env)
+            git(["push", "--quiet", gl_url, *[f":{ref}" for ref in replaced]], git_dir, env)
         args = ["push", "--quiet", "--force", gl_url, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"]
         pushed = git(args, git_dir, env, check=False)
         if pushed.returncode != 0 and "protected" in pushed.stderr.lower():
@@ -1193,15 +1472,29 @@ class Engine:
                 self.gl.call("PATCH", f"/projects/{project_id}/protected_branches/{GitLab.enc(branch['name'])}",
                              {"allow_force_push": True})
             pushed = git(args, git_dir, env, check=False)
+        if pushed.returncode != 0 and "lfs objects are missing" in pushed.stderr.lower():
+            # Upstream itself has lost LFS objects its history points at. The history is what matters:
+            # push it with the project's LFS check off, then turn LFS on again for the objects there are.
+            self.gl.call("PUT", f"/projects/{project_id}", {"lfs_enabled": False})
+            try:
+                pushed = git(args, git_dir, env, check=False)
+            finally:
+                self.gl.call("PUT", f"/projects/{project_id}", {"lfs_enabled": True})
         if pushed.returncode != 0:
             raise RuntimeError(f"git push to GitLab: {pushed.stderr.strip()[-400:]}")
 
-    def _lfs(self, git_dir: Path, env: dict, url: str, gl_url: str, branch: str) -> None:
+    def _lfs(self, git_dir: Path, env: dict, url: str, gl_url: str, branch: str) -> str:
+        """Copy the LFS objects; what went wrong, or ''. Missing objects (an owner's LFS quota is spent, a file
+        was removed) are reported, never a reason to leave the git history out."""
         attrs = git(["show", f"refs/heads/{branch}:.gitattributes"], git_dir, env, check=False).stdout
         if "filter=lfs" not in attrs:
-            return
-        git(["lfs", "fetch", "--all", url], git_dir, env)
-        git(["lfs", "push", "--all", gl_url], git_dir, env)
+            return ""
+        problems = []
+        for args in (["lfs", "fetch", "--all", url], ["lfs", "push", "--all", gl_url]):
+            done = git(args, git_dir, env, check=False)
+            if done.returncode != 0:
+                problems.append(f"git {args[0]} {args[1]}: {done.stderr.strip()[-300:]}")
+        return "; ".join(problems)
 
     def _releases(self, rid: str, project_id: int) -> None:
         """Release files of an include-listed repository (M7), as GitLab generic packages."""
@@ -1240,7 +1533,8 @@ class Engine:
         the free-space reserve (room for git repacking) stop new repositories, never updates."""
         if glob_match(rid, self.cfg["include"]):
             return ""
-        if size > float(self.cfg["max_repo_gb"]) * 2 ** 30 and not glob_match(rid, self.cfg["size_allow"]):
+        limit = float(self.cfg["max_repo_gb"]) * 2 ** 30
+        if limit and size > limit and not glob_match(rid, self.cfg["size_allow"]):
             return "skipped-size"
         if self.halt_new:
             return "skipped-budget"
@@ -1278,14 +1572,20 @@ class Engine:
             for kind, via in reasons:
                 self.state.reason(rid, kind, via, 0)
         for pattern in self.cfg["include"]:
-            if "*" not in pattern and pattern.count("/") == 2:
+            if "*" not in pattern and pattern.count("/") >= 2:
                 rid = self.state.resolve_alias(pattern.lower())
                 self.state.add_repo(rid, TIER_INCLUDE, 0)
                 self.state.reason(rid, "include", "include list", 0)
         # M6: a run that was cut off and started again does not fetch what it already finished; a weekly
         # run, a week after the last, fetches everything.
         recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=float(self.cfg["skip_recent_hours"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
-        for row in self.state.q("SELECT id, tier, depth, status, last_ok FROM repos WHERE status NOT IN ('renamed', 'excluded')"):
+        # A dead reference costs a request each time it is asked about: once in deps_cache_days is enough.
+        stale = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=float(self.cfg["deps_cache_days"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for row in self.state.q("SELECT * FROM repos WHERE status NOT IN ('renamed', 'excluded')"):
+            if row["status"] == "upstream-gone" and not row["project_id"] and (row["last_attempt"] or "") >= stale:
+                continue
+            if row["depth"] and int(self.cfg["reference_depth"]) and row["depth"] > int(self.cfg["reference_depth"]) and not row["project_id"]:
+                continue
             if row["status"] == "current" and row["last_ok"] and row["last_ok"] >= recent:
                 self.stats["unchanged"] += 1
                 continue
@@ -1354,8 +1654,10 @@ class Engine:
                 self.skipped.append(f"{res.rid} ({res.status}: {res.error})")
             log(f"{res.rid}: {res.status} {res.error}".rstrip())
             return
-        self.state.update(res.rid, status="current", fail_runs=0, last_error=None, last_ok=stamp, last_attempt=stamp,
-                          stored_bytes=res.stored_bytes)
+        self.state.update(res.rid, status="current", fail_runs=0, last_error=res.warning or None, last_ok=stamp,
+                          last_attempt=stamp, stored_bytes=res.stored_bytes)
+        if res.warning:
+            self.warnings.append(f"{res.rid}: {res.warning}")
         self.stats["added" if res.added else "updated" if res.changed else "unchanged"] += 1
         if res.fsck_error:
             self.stats["corrupt"] += 1
@@ -1383,6 +1685,9 @@ class Engine:
         for ref in res.unresolved:
             self.state.x("INSERT INTO unresolved (src, ref, first_seen, last_seen) VALUES (?, ?, ?, ?) "
                          "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (res.rid, ref, stamp, stamp))
+        # Last: a run cut off before this line scans the repository again instead of losing what it names.
+        if res.scanned_commit:
+            self.state.update(res.rid, scanned_commit=res.scanned_commit)
 
     def run(self, only: str | None = None) -> int:
         started = now()
@@ -1393,6 +1698,9 @@ class Engine:
         try:
             self.state.x("INSERT INTO runs (mode, started) VALUES (?, ?)", ("repo" if only else "run", started))
             run_id = self.state.q("SELECT MAX(id) AS id FROM runs")[0]["id"]
+            if not self.cfg["keep_work_clones"]:
+                # What a run that was killed left behind may be half-written; the run lock says nobody is using it.
+                shutil.rmtree(self.state_dir / "work", ignore_errors=True)
             heap: list = []
             if only:
                 rid = self.state.resolve_alias(only.lower())
@@ -1441,7 +1749,8 @@ class Engine:
             f"- GitHub token expires: {self.gh.token_expiry or 'never (or not reported)'}{self.expiry_warning()}",
             f"- GitHub API calls this run: {self.gh.calls}",
         ]
-        for title, items in (("Failures", self.failures), ("Integrity check failures", self.corrupt), ("Skipped", self.skipped)):
+        for title, items in (("Failures", self.failures), ("Integrity check failures", self.corrupt),
+                             ("Mirrored with warnings", self.warnings), ("Skipped", self.skipped)):
             if items:
                 lines += ["", f"## {title}", "", *[f"- {i}" for i in items[:500]]]
                 if len(items) > 500:
@@ -1542,8 +1851,11 @@ def dry_run(cfg: dict) -> int:
         lines.append(f"| references, depth {depth} (known from earlier runs) | {per_depth[depth][0]} | {human(per_depth[depth][1])} |")
     total = sum(v[1] for v in per_tier.values()) + sum(v[1] for v in per_depth.values())
     lines += ["", f"Total: {human(total)}; budget: {budget_text(cfg)}.",
-              "References are found by scanning mirrored repositories, so depths beyond the seed appear once a run has scanned them.",
+              f"References are followed {cfg['reference_depth'] or 'without a limit on'} level(s) from the seed. They are found by scanning "
+              "mirrored repositories, so they appear here once a run has scanned them.",
               f"GitHub API calls: {eng.gh.calls}."]
+    largest = sorted(((int(size or 0), rid) for rid, (_tier, size, _reasons) in seed.items()), reverse=True)[:25]
+    lines += ["", "## Largest in the seed", "", *[f"- {rid}: {human(size * 1024)}" for size, rid in largest]]
     text = "\n".join(lines) + "\n"
     (Path(cfg["state_dir"]) / "dry-run.md").write_text(text, encoding="utf-8")
     print(text)
@@ -1603,8 +1915,16 @@ def self_test() -> int:
     check("github reserved", find_urls("https://github.com/features/actions https://github.com/sponsors/x"), set())
     check("raw host", parse_url("https://raw.githubusercontent.com/o/r/main/f"), "github.com/o/r")
     check("doc link on other host ignored", find_urls("https://example.org/docs/intro"), set())
-    check("other host .git kept", find_urls("https://git.example.org/team/tool.git"), {"git.example.org/team/tool"})
-    check("other host in git context", parse_url("https://git.example.org/team/tool", git_context=True), "git.example.org/team/tool")
+    check("other host .git kept", find_urls("https://git.kernel.org/team/tool.git"), {"git.kernel.org/team/tool"})
+    check("other host in git context", parse_url("https://git.kernel.org/team/tool", git_context=True), "git.kernel.org/team/tool")
+    check("bare forge path", find_urls("Based on github.com/o/r, see (www.github.com/a/b)."), {"github.com/o/r", "github.com/a/b"})
+    check("bare path inside a URL counts once", find_urls("https://proxy.io/github.com/o/r"), set())
+    check("api and archive URLs", find_urls("https://api.github.com/repos/o/r/releases https://codeload.github.com/a/b/zip/main"),
+          {"github.com/o/r", "github.com/a/b"})
+    check("nested gitlab group", find_urls("https://gitlab.com/g/sub/proj https://gitlab.com/a/b/-/tree/main https://gitlab.com/c/d/blob/x/y.md"),
+          {"gitlab.com/g/sub/proj", "gitlab.com/a/b", "gitlab.com/c/d"})
+    check("LAN and example hosts refused", find_urls("https://192.0.2.1/a/b.git https://git.lan/a/b.git https://git.example.com/a/b.git"), set())
+    check("impossible github owner", find_urls("https://github.com/$owner/x https://github.com/a.b/x"), set())
     check("sentence dot", find_urls("Fork of https://github.com/o/r."), {"github.com/o/r"})
     check("shorthand", parse_spec("github:o/r#v1"), "github.com/o/r")
     check("npm user/repo", parse_spec("o/r"), "github.com/o/r")
@@ -1653,6 +1973,21 @@ def self_test() -> int:
     r, p = set(), set()
     parse_swift_resolved(json.dumps({"pins": [{"location": "https://github.com/apple/swift-nio.git"}]}), r, p)
     check("swift", r, {"github.com/apple/swift-nio"})
+    r, p = set(), set()
+    go_imports('package x\n\nimport "fmt"\nimport (\n\t"os"\n\tnh "golang.org/x/net/http2"\n\t"github.com/o/r/pkg"\n)\n', r, p)
+    check("go imports", (r, p), ({"github.com/o/r"}, {("GO", "golang.org/x/net/http2")}))
+    check("python imports", python_imports("import os, yaml\nfrom requests.adapters import X\n  import numpy as np\nfrom . import y\nimport urllib2\n"),
+          {"yaml", "requests", "numpy"})
+    p = set()
+    js_imports("import a from 'left-pad/x'\nconst b = require('@s/pkg/sub')\nimport './local'\nimport fs from 'node:fs'\nrequire('path')\n", p)
+    check("javascript imports", p, {("NPM", "left-pad"), ("NPM", "@s/pkg")})
+    r, p = set(), set()
+    parse_ansible_requirements("---\ncollections:\n  - name: community.general\n    version: 1.2.3\n  - ansible.posix\n"
+                               "roles:\n  - src: geerlingguy.docker\n  - name: https://github.com/o/r\n", r, p)
+    check("ansible requirements", p, {("GALAXY", "community.general"), ("GALAXY", "ansible.posix"), ("GALAXY-ROLE", "geerlingguy.docker")})
+    r, p = set(), set()
+    parse_ansible_requirements('namespace: a\nname: b.c\ndependencies:\n  community.proxmox: ">=2.0.0"\nrepository: x.y\n', r, p)
+    check("galaxy.yml dependencies", p, {("GALAXY", "community.proxmox")})
     check("parser by path", manifest_parser(".github/workflows/ci.yml"), parse_actions)
     check("parser requirements-dev", manifest_parser("requirements-dev.txt"), parse_requirements)
     check("no parser for README", manifest_parser("README.md"), None)
@@ -1710,6 +2045,12 @@ def git_round_trip(check) -> int:
         sh("git", "init", "-q", "-b", "main", str(work))
         (work / "README.md").write_text("Uses https://github.com/acme/lib and https://example.org/docs\n", encoding="utf-8")
         (work / "go.mod").write_text("module x\n\nrequire github.com/acme/dep v1.0.0\n", encoding="utf-8")
+        (work / "pyproject.toml").write_text('[project]\ndependencies = 3\n', encoding="utf-8")
+        (work / "own.py").write_text("import own\nimport thirdparty\n", encoding="utf-8")
+        (work / ".github" / "workflows").mkdir(parents=True)
+        (work / ".github" / "workflows" / "ci.yml").write_text("steps:\n  - uses: acme/only-in-ci@v1\n", encoding="utf-8")
+        with open(os.fsencode(work) + b"/caf\xe9.txt", "wb") as handle:
+            handle.write(b"github.com/acme/latin1\n")
         sh("git", "add", "-A", cwd=work)
         sh("git", "commit", "-qm", "one", cwd=work)
         sh("git", "branch", "feature", cwd=work)
@@ -1731,17 +2072,21 @@ def git_round_trip(check) -> int:
             eng.gl = _FakeGitLab(root / "gitlab")
             eng.github_meta = lambda _rid: (200, {"full_name": "acme/app", "default_branch": "main", "private": False, "size": 1})
             eng.git_env = lambda: env
-            eng.deps.resolve = lambda _system, _name: ""
+            asked = []
+            eng.deps.resolve = lambda system, name: asked.append((system, name)) or ""
             rid = "github.com/acme/app"
             eng.state.add_repo(rid, TIER_OWNED, 0)
             first = eng.mirror_one(rid)
             eng.record(first, [])
             check("round trip: first run adds", (first.status, first.added), ("current", True))
-            check("round trip: references found", first.refs, {"github.com/acme/lib", "github.com/acme/dep"})
+            check("round trip: references found, workflows left out", first.refs,
+                  {"github.com/acme/lib", "github.com/acme/dep", "github.com/acme/latin1"})
+            check("round trip: only the third-party import is looked up", asked, [("PYPI", "thirdparty")])
             sh("git", "commit", "-q", "--amend", "-m", "rewritten", cwd=work)
             sh("git", "tag", "-f", "v1", cwd=work)
             sh("git", "push", "-q", "--force", str(root / "upstream.git"), "main", "refs/tags/v1", cwd=work)
             sh("git", "push", "-q", str(root / "upstream.git"), "--delete", "feature", cwd=work)
+            sh("git", "push", "-q", str(root / "upstream.git"), "main:refs/heads/topic", cwd=work)
             second = eng.mirror_one(rid)
             eng.record(second, [])
             refs = sh("git", "for-each-ref", "--format=%(refname)", cwd=root / "gitlab" / "mirror/github.com/acme/app.git").split()
@@ -1753,6 +2098,19 @@ def git_round_trip(check) -> int:
             check("round trip: third run unchanged", (third.status, third.changed), ("current", False))
             child = eng.state.repo("github.com/acme/lib")
             check("round trip: reference queued as a dependency of owned", (child["tier"], child["depth"]), (TIER_OWNED_DEP, 1))
+            check("round trip: a reference is mirrored, not followed", (eng.follows(0), eng.follows(1)), (True, False))
+            sh("git", "push", "-q", str(root / "upstream.git"), "--delete", "topic", cwd=work)
+            sh("git", "push", "-q", str(root / "upstream.git"), "main:refs/heads/topic/a", cwd=work)
+            fourth = eng.mirror_one(rid)
+            refs = sh("git", "for-each-ref", "--format=%(refname)", cwd=root / "gitlab" / "mirror/github.com/acme/app.git").split()
+            check("round trip: a branch replaced by a directory of branches", (fourth.status, "refs/heads/topic/a" in refs,
+                  any(r.startswith("refs/tags/mirror-backup/") and r.endswith("/heads/topic") for r in refs)), ("current", True, True))
+            eng.github_meta = lambda _rid: (403, {"message": "the organization forbids fine-grained tokens"})
+            eng.state.add_repo("github.com/acme/guarded", TIER_STARRED, 0)
+            guarded = eng.mirror_one("github.com/acme/guarded")
+            check("round trip: a repository the API refuses is cloned all the same", (guarded.status, guarded.added), ("current", True))
+            eng.github_meta = lambda _rid: (403, {"message": "Repository access blocked", "block": {"reason": "tos"}})
+            check("round trip: a blocked repository is gone", eng.mirror_one("github.com/acme/blocked").status, "upstream-gone")
         except (RuntimeError, OSError, subprocess.CalledProcessError) as err:
             check("round trip ran", str(err), "")
             before_bad += 1
@@ -1797,7 +2155,7 @@ def main(argv: list[str]) -> int:
     if cmd == "dry-run":
         return dry_run(cfg)
     if cmd in ("run", "repo"):
-        if cmd == "repo" and (not rest or rest[0].count("/") != 2):
+        if cmd == "repo" and (not rest or rest[0].count("/") < 2):
             print("repo needs host/owner/name, e.g. github.com/owner/name", file=sys.stderr)
             return 2
         with run_lock(Path(cfg["state_dir"])):

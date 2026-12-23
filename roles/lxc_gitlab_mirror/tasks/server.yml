@@ -89,11 +89,21 @@
     __lxc_gitlab_mirror_ca: >-
       {{ (lxc_gitlab_mirror_config_dir ~ '/gitlab-ca.pem')
          if (lxc_gitlab_mirror_tls_cert | length == 0 or lxc_gitlab_mirror_tls_ca | length > 0) else '' }}
+- name: "server | Name what GitLab keeps outside the persistent data and needs back after a rebuild"
+  ansible.builtin.set_fact:
+    __lxc_gitlab_mirror_keep_files:
+      - /etc/gitlab/gitlab-secrets.json
+      - "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.crt"
+      - "/etc/gitlab/ssl/{{ __lxc_gitlab_mirror_host }}.key"
 
 # --- The data volume ----------------------------------------------------------
 - name: "server | Check that the data path is a mount point"
   ansible.builtin.command:
-    argv: [findmnt, --noheadings, --mountpoint, "{{ lxc_gitlab_mirror_data_path }}"]
+    argv:
+      - findmnt
+      - --noheadings
+      - --mountpoint
+      - "{{ lxc_gitlab_mirror_data_path }}"
   register: __lxc_gitlab_mirror_mount
   changed_when: false
   failed_when: false
@@ -102,8 +112,35 @@
     that: __lxc_gitlab_mirror_mount.rc == 0 or not (lxc_gitlab_mirror_require_data_mount | bool)
     fail_msg: >-
       {{ lxc_gitlab_mirror_data_path }} is not a mount point. The repositories need their own
-      volume (lxc_gitlab_mirror_mounts, mp0); container creates it. Recreate the CT, or add the
-      mount point on the node, before configuring GitLab.
+      volume or node directory (mp0: lxc_gitlab_mirror_mounts, lxc_gitlab_mirror_bind_mounts);
+      container adds it. Run the deploy play from the start before configuring GitLab.
+    quiet: true
+- name: "server | The directory of what GitLab needs back after a rebuild"
+  ansible.builtin.file:
+    path: "{{ lxc_gitlab_mirror_keep_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+- name: "server | Stat the database, its keys and the copy of them"
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  register: __lxc_gitlab_mirror_keys
+  loop:
+    - "{{ lxc_gitlab_mirror_db_dir }}/data/PG_VERSION"
+    - /etc/gitlab/gitlab-secrets.json
+    - "{{ lxc_gitlab_mirror_keep_dir }}/gitlab-secrets.json"
+- name: "server | Refuse a database whose keys are gone"
+  ansible.builtin.assert:
+    that: >-
+      not __lxc_gitlab_mirror_keys.results[0].stat.exists
+      or __lxc_gitlab_mirror_keys.results[1].stat.exists
+      or __lxc_gitlab_mirror_keys.results[2].stat.exists
+    fail_msg: >-
+      {{ lxc_gitlab_mirror_db_dir }} holds a GitLab database, but neither /etc/gitlab nor
+      {{ lxc_gitlab_mirror_keep_dir }} holds the gitlab-secrets.json that decrypts it. A
+      reconfigure would write new keys and make the old data unreadable for good. Put the file
+      back, or move the database aside to start an empty GitLab.
     quiet: true
 - name: "server | The sync service's state directory"
   ansible.builtin.file:
@@ -140,6 +177,24 @@
     owner: root
     group: root
     mode: "0755"
+- name: "server | Find what an earlier container left behind"
+  ansible.builtin.stat:
+    path: "{{ lxc_gitlab_mirror_keep_dir }}/{{ item | basename }}"
+  register: __lxc_gitlab_mirror_kept
+  loop: "{{ __lxc_gitlab_mirror_keep_files }}"
+- name: "server | Put GitLab's keys and certificate back in a container that lacks them (secret)"
+  ansible.builtin.copy:
+    src: "{{ item.stat.path }}"
+    dest: "{{ item.item }}"
+    remote_src: true
+    force: false
+    owner: root
+    group: root
+    mode: "{{ '0644' if item.item.endswith('.crt') else '0600' }}"
+  loop: "{{ __lxc_gitlab_mirror_kept.results | selectattr('stat.exists') }}"
+  loop_control:
+    label: "{{ item.item }}"
+  no_log: true
 - name: "server | Install the provided certificate and key (secret: the key)"
   ansible.builtin.copy:
     content: "{{ item.content }}\n"
@@ -148,8 +203,12 @@
     group: root
     mode: "{{ item.mode }}"
   loop:
-    - { ext: crt, content: "{{ lxc_gitlab_mirror_tls_cert | trim }}", mode: "0644" }
-    - { ext: key, content: "{{ lxc_gitlab_mirror_tls_key | trim }}", mode: "0600" }
+    - ext: crt
+      content: "{{ lxc_gitlab_mirror_tls_cert | trim }}"
+      mode: "0644"
+    - ext: key
+      content: "{{ lxc_gitlab_mirror_tls_key | trim }}"
+      mode: "0600"
   when: lxc_gitlab_mirror_tls_cert | length > 0
   no_log: true
   register: __lxc_gitlab_mirror_cert_given
@@ -225,7 +284,9 @@
   failed_when: false
 - name: "server | Reconfigure GitLab when its configuration, certificate or version changed (secret: the first root password)"
   ansible.builtin.command:
-    argv: ["{{ lxc_gitlab_mirror_gitlab_ctl }}", reconfigure]
+    argv:
+      - "{{ lxc_gitlab_mirror_gitlab_ctl }}"
+      - reconfigure
   environment:
     GITLAB_ROOT_PASSWORD: "{{ lxc_gitlab_mirror_root_password }}"
   when: >-
@@ -244,6 +305,16 @@
     group: root
     mode: "0600"
   when: __lxc_gitlab_mirror_reconfigure is not skipped
+- name: "server | Keep a copy of GitLab's keys and certificate with the data they belong to (secret)"
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ lxc_gitlab_mirror_keep_dir }}/{{ item | basename }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ __lxc_gitlab_mirror_keep_files }}"
+  no_log: true
 # The reconfigure creates gitlab-runsvdir.service, so its sandbox takes effect
 # (a restart) only after it.
 - name: "server | Apply a changed sandbox before the readiness check"
@@ -252,7 +323,8 @@
   ansible.builtin.uri:
     url: "{{ __lxc_gitlab_mirror_url }}/-/readiness"
     ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
-    status_code: [200]
+    status_code:
+      - 200
   register: __lxc_gitlab_mirror_ready
   until: (__lxc_gitlab_mirror_ready.status | default(-1)) == 200
   retries: 60
@@ -297,6 +369,8 @@
         'exclude': lxc_gitlab_mirror_exclude,
         'release_include': lxc_gitlab_mirror_release_include,
         'reference_hosts': lxc_gitlab_mirror_reference_hosts,
+        'reference_depth': lxc_gitlab_mirror_reference_depth,
+        'scan_workflows': lxc_gitlab_mirror_scan_workflows | bool,
         'concurrency': lxc_gitlab_mirror_concurrency,
         'max_scan_file_kb': lxc_gitlab_mirror_max_scan_file_kb,
         'max_manifest_kb': lxc_gitlab_mirror_max_manifest_kb,
@@ -311,6 +385,7 @@
         'skip_recent_hours': lxc_gitlab_mirror_skip_recent_hours,
         'lfs': lxc_gitlab_mirror_lfs | bool,
         'deps_dev_url': lxc_gitlab_mirror_deps_dev_url,
+        'galaxy_url': lxc_gitlab_mirror_galaxy_url,
         'deps_cache_days': lxc_gitlab_mirror_deps_cache_days,
       } | combine(lxc_gitlab_mirror_extra_config, recursive=true) }}
 - name: "server | The timer's drop-in directory"

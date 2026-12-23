@@ -1,6 +1,6 @@
 ---
 # Deploy the GitLab mirror in a hardened Debian LXC. Play 1 ensures the CT, with
-# its repository volume, on the node through lxc_guest; play 2 runs lxc_guest's
+# its persistent data mounted, on the node through lxc_guest; play 2 runs lxc_guest's
 # baseline inside it (no SSH daemon, no container runtime); play 3 configures
 # GitLab, the mirror group, its bot and both tokens, and arms the weekly sync.
 # Run ON the node that will host the CT (hosts: localhost, connection: local).
@@ -61,11 +61,13 @@
       ansible.builtin.include_role:
         name: get_sybers.lxc.lxc_gitlab_mirror
         tasks_from: server
-- name: "Tear down the GitLab mirror LXC and its repository volume (opt-in: --tags destroy -e lxc_guest_confirm_destroy=true)"
+- name: "Tear down the GitLab mirror LXC; a data directory on the node stays (opt-in: --tags destroy -e lxc_guest_confirm_destroy=true)"
   hosts: localhost
   connection: local
   gather_facts: false
-  tags: [never, destroy]
+  tags:
+    - never
+    - destroy
   module_defaults:
     group/community.proxmox.proxmox: *gitlab_mirror_pve_api
   tasks:

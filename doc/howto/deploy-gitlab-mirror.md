@@ -1,13 +1,13 @@
 # 07 — GitLab mirror
 
 Keep a private, offline-usable GitLab copy of every repository you depend on, with full history, refreshed once a week. The pool is what
-your GitHub account owns (with the organisations you administer), what you have starred, what each account you follow has starred, and
-every repository any of those names in code or documentation, followed until no new one turns up.
+your GitHub account owns (with the organisations you administer), what you have starred, what each account you follow owns or has
+starred, and every repository any of those names in its text, manifests, submodules or imports.
 
 GitLab Community Edition runs **natively in a hardened Debian LXC** from GitLab's own package, with no Docker and no SSH. A sync service
 inside the same container does the mirroring, because GitLab's pull mirroring is a paid feature. The service is `gitlab-mirror-sync`,
 and it makes every GitHub call through the `gh` CLI. The template bake installs both ([`templates/gitlab-mirror`](../../templates/gitlab-mirror/README.md));
-the node creates the CT, with a separate volume for the repositories, and does nothing but configure GitLab, create the bot, store the
+the node creates the CT, with its persistent data on a separate mount, and does nothing but configure GitLab, create the bot, store the
 tokens and arm the weekly timer. What the service does on each run is [`doc/reference/gitlab-mirror-sync.md`](../reference/gitlab-mirror-sync.md).
 
 ## Moving parts
@@ -15,10 +15,10 @@ tokens and arm the weekly timer. What the service does on each run is [`doc/refe
 | Piece | What it is |
 | --- | --- |
 | `templates/gitlab-mirror` + `.github/workflows/templates.yml` | The released template: Debian 13 with `gitlab-ce` (not configured), `gh`, `git-lfs`, the sync program, its user and units, the baseline; published as `ghcr.io/<owner>/lxc/gitlab-mirror:v<version>` ([build-a-template.md](build-a-template.md)). |
-| `lxc_guest` role | Pulls the image, creates the CT (unprivileged, ownership-marked) with the repository volume as mount point `mp0`, reaches it over `pct exec`, re-asserts the baseline. |
+| `lxc_guest` role | Pulls the image, creates the CT (unprivileged, ownership-marked) with the persistent data as mount point `mp0`, reaches it over `pct exec`, re-asserts the baseline. |
 | `lxc_gitlab_mirror` role + `deploy-gitlab-mirror.yml` | `server` writes `gitlab.rb`, reconfigures, creates the `mirror` group and its bot through GitLab's API, stores both tokens and arms `gitlab-mirror-sync.timer`. |
 | `sync-gitlab-mirror.yml` | Starts a dry run, a full run or one repository by hand. |
-| `inventory/group_vars/all/gitlab_mirror.yml` | The placement: CT id, `net0`, the external URL, the allowed sources, the volume, the budget, the schedule, the include and exclude lists. |
+| `inventory/group_vars/all/gitlab_mirror.yml` | The placement: CT id, `net0`, the external URL, the allowed sources, the data directory or volume, the budget, the schedule, the include and exclude lists. |
 | `inventory/secrets/gitlab-mirror.yml` (vaulted) | GitLab's initial administrator password, the read-only GitHub token, an optional certificate. |
 
 ## Prerequisites (node side)
@@ -27,9 +27,11 @@ tokens and arm the weekly timer. What the service does on each run is [`doc/refe
   `inventory/group_vars/all/gitlab_mirror.yml` (the external URL and, to stay LAN-only, the allowed sources).
 - A DNS name on your LAN for the mirror (e.g. `gitlab-mirror.example.test`) that resolves to the CT's address. Give the CT a fixed address
   in `lxc_gitlab_mirror_net0`, or a DHCP reservation for its MAC (`lxc_guest` derives it from the CT id).
-- Local storage with room for the repositories: about 3 TB is the estimate for the full pool, plausibly 1 to 14 TB. Use local SSD or a local
-  ZFS pool for `lxc_gitlab_mirror_data_storage`, never NFS. The volume is created with the CT and can be grown later.
-- The node can reach `ghcr.io` once to pull the image; the CT needs outbound HTTPS to `github.com`, `api.github.com`, `api.deps.dev` and
+- Local storage with room for the repositories, on local SSD or a local ZFS pool, never NFS. The dry run (step 4) gives the seed's size;
+  what the seed names comes on top and can be several times that. Give it either
+  a directory on the node (`lxc_gitlab_mirror_data_host_dir`), which outlives the CT, or a volume (`lxc_gitlab_mirror_data_storage` and
+  `_data_gb`), which Proxmox creates with the CT, can grow later, and destroys with it.
+- The node can reach `ghcr.io` once to pull the image; the CT needs outbound HTTPS to `github.com`, `api.github.com`, `api.deps.dev`, `galaxy.ansible.com` and
   any public git host a reference points to.
 - An admin PVE API credential in the environment (`PROXMOX_TOKEN_ID` + `PROXMOX_TOKEN_SECRET`, or `PROXMOX_PASSWORD`).
 
@@ -74,22 +76,22 @@ ansible-playbook playbooks/deploy-gitlab-mirror.yml -e lxc_gitlab_mirror_vmid=<i
   -e @inventory/secrets/gitlab-mirror.yml --ask-vault-pass
 ```
 
-The play creates the CT with its repository volume, re-asserts the baseline, and writes `/etc/gitlab/gitlab.rb`. It then runs the first
+The play creates the CT with its data mount, re-asserts the baseline, and writes `/etc/gitlab/gitlab.rb`. It then runs the first
 `gitlab-ctl reconfigure`, which takes several minutes. After that it creates the `mirror` group and the `mirror-bot` account and issues
 the bot's token. Last, it stores the GitHub token, writes the sync configuration and arms the weekly timer. It verifies GitLab's
 readiness, the bot's access, that GitHub accepts the token, and the timer. A second run reports `changed=0`.
 
 ## Step 4 — Dry run, then the first run
 
-A dry run lists the seed (what you own, what you starred, what the accounts you follow starred) per tier, with the sizes GitHub
-reports. It clones nothing and writes nothing to GitLab:
+A dry run lists the seed (what you own, what you starred, what the accounts you follow own and starred) per tier, with the sizes GitHub
+reports and the largest repositories. It clones nothing and writes nothing to GitLab:
 
 ```bash
 ansible-playbook playbooks/sync-gitlab-mirror.yml
 ```
 
-Size the volume from what it reports: there is no budget by default, so the volume, less the 15% kept free for repacking,
-is the limit. It is grown on the node with `pct resize <vmid> mp0 +1T`; set `lxc_gitlab_mirror_budget_gb` only to cap it lower. Then start the first run now rather than waiting for the schedule:
+Size the storage from what it reports: there is no budget by default, so the disk, less the 15% kept free for repacking,
+is the limit. A volume is grown on the node with `pct resize <vmid> mp0 +1T`; set `lxc_gitlab_mirror_budget_gb` only to cap it lower. Then start the first run now rather than waiting for the schedule:
 
 ```bash
 ansible-playbook playbooks/sync-gitlab-mirror.yml -e lxc_gitlab_mirror_sync_action=run
@@ -125,7 +127,8 @@ repository, and what it names, can be mirrored at any time with
 
 ## Backups and upgrades
 
-- **Backups:** `vzdump` covers the CT and, with `backup=1` (the default), the repository volume. The second copy belongs on an offline
+- **Backups:** `vzdump` covers the CT and, with `backup=1` (the default), a data volume. It does not cover a data directory: that is the
+  node's own storage to snapshot or copy, and it holds everything needed to deploy the same GitLab again. The second copy belongs on an offline
   disk rotated on a routine. GitLab's own `gitlab-backup create` writes to `<data path>/backups` when an application-level backup is wanted.
 - **Upgrades** are deliberate. Snapshot the CT first (`pct snapshot <vmid> pre-upgrade`; ZFS or LVM-thin storage). Then raise the GitLab
   version in `templates/gitlab-mirror/template.yml` along GitLab's upgrade path, publish the template, and redeploy.
@@ -137,4 +140,6 @@ ansible-playbook playbooks/deploy-gitlab-mirror.yml --tags destroy -e lxc_guest_
 ```
 
 `lxc_guest` refuses without the confirmation, refuses a CT without its marker, and refuses one whose hostname is not `gitlab-mirror`.
-**The repository volume is destroyed with the CT**: every mirrored repository goes with it.
+**A data volume is destroyed with the CT**, and every mirrored repository goes with it. A data directory
+(`lxc_gitlab_mirror_data_host_dir`) stays, and the next deploy over it brings back the same GitLab: projects, administrator password,
+certificate and sync state. Deploy with the same GitLab version or the next one on its upgrade path.

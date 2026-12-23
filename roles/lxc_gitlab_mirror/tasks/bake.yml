@@ -77,7 +77,13 @@
     mode: "0644"
 - name: "bake | Read the key's fingerprint"
   ansible.builtin.command:
-    argv: [gpg, --batch, --with-colons, --show-keys, --fingerprint, /etc/apt/keyrings/gitlab-mirror-gitlab.asc]
+    argv:
+      - gpg
+      - --batch
+      - --with-colons
+      - --show-keys
+      - --fingerprint
+      - /etc/apt/keyrings/gitlab-mirror-gitlab.asc
   register: __lxc_gitlab_mirror_key
   changed_when: false
 - name: "bake | The key is GitLab's package repository signing key"
@@ -94,7 +100,13 @@
     quiet: true
 - name: "bake | Dearmour the key"
   ansible.builtin.command:
-    argv: [gpg, --dearmor, --yes, -o, /etc/apt/keyrings/gitlab-mirror-gitlab.gpg, /etc/apt/keyrings/gitlab-mirror-gitlab.asc]
+    argv:
+      - gpg
+      - --dearmor
+      - --yes
+      - -o
+      - /etc/apt/keyrings/gitlab-mirror-gitlab.gpg
+      - /etc/apt/keyrings/gitlab-mirror-gitlab.asc
     creates: /etc/apt/keyrings/gitlab-mirror-gitlab.gpg
 - name: "bake | Declare the repository (signed-by)"
   ansible.builtin.copy:
@@ -141,7 +153,12 @@
     EXTERNAL_URL: ""
 - name: "bake | Read the installed version"
   ansible.builtin.command:
-    argv: [dpkg-query, --show, --showformat, "${Version}", gitlab-ce]
+    argv:
+      - dpkg-query
+      - --show
+      - --showformat
+      - "${Version}"
+      - gitlab-ce
   register: __lxc_gitlab_mirror_installed
   changed_when: false
 - name: "bake | The installed package is the pinned release"
@@ -163,9 +180,16 @@
     quiet: true
 
 # --- The sync service: program, user, units ------------------------------------
+- name: "bake | The sync service's group"
+  ansible.builtin.group:
+    name: "{{ lxc_gitlab_mirror_sync_user }}"
+    gid: "{{ lxc_gitlab_mirror_uids.sync }}"
+    system: true
 - name: "bake | The sync service's unprivileged user"
   ansible.builtin.user:
     name: "{{ lxc_gitlab_mirror_sync_user }}"
+    uid: "{{ lxc_gitlab_mirror_uids.sync }}"
+    group: "{{ lxc_gitlab_mirror_sync_user }}"
     home: "{{ lxc_gitlab_mirror_state_dir }}"
     create_home: false
     system: true
@@ -178,8 +202,12 @@
     group: "{{ item.group }}"
     mode: "{{ item.mode }}"
   loop:
-    - { path: "{{ lxc_gitlab_mirror_sync_lib }}", group: root, mode: "0755" }
-    - { path: "{{ lxc_gitlab_mirror_config_dir }}", group: "{{ lxc_gitlab_mirror_sync_user }}", mode: "0750" }
+    - path: "{{ lxc_gitlab_mirror_sync_lib }}"
+      group: root
+      mode: "0755"
+    - path: "{{ lxc_gitlab_mirror_config_dir }}"
+      group: "{{ lxc_gitlab_mirror_sync_user }}"
+      mode: "0750"
   loop_control:
     label: "{{ item.path }}"
 - name: "bake | Install the sync program"
@@ -203,7 +231,9 @@
     mode: "0755"
 - name: "bake | The sync program passes its self-test"
   ansible.builtin.command:
-    argv: ["{{ lxc_gitlab_mirror_sync_bin }}", self-test]
+    argv:
+      - "{{ lxc_gitlab_mirror_sync_bin }}"
+      - self-test
   changed_when: false
 - name: "bake | Install the sync units"
   ansible.builtin.template:
@@ -235,6 +265,9 @@
     state: absent
 - name: "bake | Stop any gpg agent the key check spawned"
   ansible.builtin.command:
-    argv: [gpgconf, --kill, all]
+    argv:
+      - gpgconf
+      - --kill
+      - all
   changed_when: false
   failed_when: false

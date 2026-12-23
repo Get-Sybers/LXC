@@ -32,6 +32,13 @@ lxc_guest_rootfs_gb: 4
 # across reconciles; an empty map adds none. A guest whose data outgrows its
 # rootfs (a repository mirror) puts that data here, on storage that can grow.
 lxc_guest_mounts: {}
+# Node directories mounted into the guest: mpN key -> source (the directory on
+# the node), path (inside the guest) and, optionally, options (Proxmox
+# mountoptions, `;` between them). The directory is created if absent and handed
+# to the guest's root as the node maps it; destroying the guest leaves it, and
+# everything in it, alone. Proxmox takes a bind mount from root@pam's own
+# session only, never from an API token, so create writes it to the CT's config.
+lxc_guest_bind_mounts: {}
 lxc_guest_cores: 1
 lxc_guest_memory_mb: 512
 lxc_guest_swap_mb: 0

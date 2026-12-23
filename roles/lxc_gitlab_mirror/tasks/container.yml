@@ -1,6 +1,6 @@
 ---
 # Node side. The container's whole lifecycle is lxc_guest's; this file only
-# names the GitLab mirror placement, with its data volume as a mount point.
+# names the GitLab mirror placement, with its persistent data as a mount point.
 - name: "container | Ensure the GitLab mirror LXC through lxc_guest"
   ansible.builtin.include_role:
     name: get_sybers.lxc.lxc_guest
@@ -16,6 +16,7 @@
     lxc_guest_storage: "{{ lxc_gitlab_mirror_storage }}"
     lxc_guest_rootfs_gb: "{{ lxc_gitlab_mirror_rootfs_gb }}"
     lxc_guest_mounts: "{{ lxc_gitlab_mirror_mounts }}"
+    lxc_guest_bind_mounts: "{{ lxc_gitlab_mirror_bind_mounts }}"
     lxc_guest_cores: "{{ lxc_gitlab_mirror_cores }}"
     lxc_guest_memory_mb: "{{ lxc_gitlab_mirror_memory_mb }}"
     lxc_guest_net0: "{{ lxc_gitlab_mirror_net0 }}"

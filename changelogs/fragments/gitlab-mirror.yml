@@ -4,15 +4,23 @@ added:
     New ``lxc_gitlab_mirror`` role, ``gitlab-mirror`` template and the
     ``deploy-gitlab-mirror.yml`` and ``sync-gitlab-mirror.yml`` plays: a GitLab
     Community Edition mirror, in a hardened unprivileged LXC, of every
-    repository a GitHub account owns or stars, every repository the accounts it
-    follows star, and every repository any of those names in code or
-    documentation, followed to the end. Each is a private project with full
+    repository a GitHub account owns or stars, every public repository the
+    accounts it follows own or star, and every repository any of those names in
+    its text, manifests, submodules or Go, Python and JavaScript imports
+    (``lxc_gitlab_mirror_reference_depth`` levels, one by default). Each is a private project with full
     history, fetched weekly by the sandboxed ``gitlab-mirror-sync`` service,
     which uses the ``gh`` CLI for every GitHub call, never prunes (overwritten
     tips are kept as ``mirror-backup/`` tags), resolves package names through
-    deps.dev, honours a storage budget in priority order and reports to
+    deps.dev and Ansible Galaxy, honours a storage budget in priority order and reports to
     ``mirror/reports``. ``gitlab-ce``'s ``openssh-server`` dependency is met by
     a local empty package, so the guest still carries no SSH daemon.
   - >-
     ``lxc_guest`` — ``lxc_guest_mounts`` adds Proxmox mount points (``mpN``) to
-    a container, for data that outgrows the rootfs.
+    a container, for data that outgrows the rootfs, and
+    ``lxc_guest_bind_mounts`` mounts directories of the node, for data that
+    outlives the container.
+  - >-
+    ``lxc_gitlab_mirror`` — with ``lxc_gitlab_mirror_data_host_dir`` the
+    repositories, GitLab's database, its keys and certificate and the sync state
+    live in a directory on the node, and a container destroyed and deployed
+    again over it is the same GitLab.

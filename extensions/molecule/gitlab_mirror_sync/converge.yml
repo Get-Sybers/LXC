@@ -13,7 +13,11 @@
         mode: "0644"
     - name: Run its self-test
       ansible.builtin.command:
-        argv: [python3, -I, /usr/local/lib/gitlab_mirror_sync.py, self-test]
+        argv:
+          - python3
+          - -I
+          - /usr/local/lib/gitlab_mirror_sync.py
+          - self-test
       register: __gitlab_mirror_selftest
       changed_when: false
       failed_when: false
@@ -22,5 +26,6 @@
         that:
           - __gitlab_mirror_selftest.rc == 0
           - "'ok   round trip: overwritten main kept' in __gitlab_mirror_selftest.stdout"
+          - "'ok   round trip: a reference is mirrored, not followed' in __gitlab_mirror_selftest.stdout"
         fail_msg: "{{ __gitlab_mirror_selftest.stdout_lines + __gitlab_mirror_selftest.stderr_lines }}"
         quiet: true
