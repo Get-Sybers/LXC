@@ -4,9 +4,11 @@
   gather_facts: false
   become: true
   tasks:
-    - name: Give the substrate the SSH server a stock Debian CT template ships with
+    - name: Give the substrate the SSH and mail servers Proxmox's Debian CT templates ship with
       ansible.builtin.apt:
-        name: openssh-server
+        name:
+          - openssh-server
+          - postfix
         state: present
         update_cache: true
     - name: Stat sshd (the fixture is real — the baseline has something to remove)
