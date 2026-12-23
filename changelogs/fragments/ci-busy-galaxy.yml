@@ -1,0 +1,11 @@
+---
+trivial:
+  - >-
+    CI no longer fails on one busy answer from Ansible Galaxy.
+    ``ansible-galaxy`` asks again after a 429, 502 or 520, but with its response
+    cache on it then finds the empty entry its first try left behind and stops
+    with ``Missing expected 'results' in ansible-galaxy cache``: the installs in
+    the CI and Templates workflows and in ``make deps`` run with ``--no-cache``.
+    The sanity environment, which asked Galaxy for the collection's dependencies
+    whenever tox rebuilt it, gets the pinned collections that are installed
+    already (``make sanity``, which CI now runs).
