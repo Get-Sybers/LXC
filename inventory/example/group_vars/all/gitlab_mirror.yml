@@ -1,7 +1,8 @@
 ---
 # GitLab mirror LXC placement (deploy-gitlab-mirror.yml). GitLab's
-# administrator password and the GitHub token are NOT here — they live in the
-# vaulted inventory/secrets/gitlab-mirror.yml passed with -e
+# administrator password and the GitHub token are NOT here: they are kept in the
+# 1Password items named below, which the play reads through the access in the
+# vaulted inventory/secrets/onepassword.yml passed with -e
 # (doc/howto/deploy-gitlab-mirror.md). Copied into place by `make config`; the
 # copy is untracked.
 lxc_gitlab_mirror_node: "{{ lxc_node }}"
@@ -11,7 +12,8 @@ lxc_gitlab_mirror_node: "{{ lxc_node }}"
 # 0 is refused.
 lxc_gitlab_mirror_vmid: 0
 # The guest's net0. A fixed address suits a server others clone from:
-# "name=eth0,bridge={{ lxc_bridge }},ip=192.0.2.180/24,gw=192.0.2.1".
+# "name=eth0,bridge={{ lxc_bridge }},ip=192.0.2.180/24,gw=192.0.2.1". Add
+# ",rate=<megabytes a second>" to keep the mirror from filling your line.
 lxc_gitlab_mirror_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
 # The https:// URL people and build hosts reach GitLab at. CHANGE-ME to a DNS
 # name your LAN resolves to the CT's address (e.g. https://gitlab-mirror.example.test).
@@ -33,6 +35,11 @@ lxc_gitlab_mirror_budget_gb: 0
 # How far references are followed from the seed: 1 is what the seed itself
 # names, 0 is to the end.
 lxc_gitlab_mirror_reference_depth: 1
+# The 1Password items (their titles) that hold the read-only GitHub token and
+# GitLab's initial administrator password, each in the field `password`. Empty
+# when the values come from a vaulted file instead (inventory/secrets/README.md).
+lxc_gitlab_mirror_github_token_item: ""
+lxc_gitlab_mirror_root_password_item: ""
 # When the weekly run starts (systemd OnCalendar).
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
 # Overrides of the computed pool: host/owner/name, globs allowed.

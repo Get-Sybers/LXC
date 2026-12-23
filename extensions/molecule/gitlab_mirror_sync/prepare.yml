@@ -4,8 +4,10 @@
   gather_facts: false
   become: true
   tasks:
-    - name: The sync program shells out to git
+    - name: The programs run git, and the one GitLab runs is Ruby
       ansible.builtin.apt:
-        name: git
+        name:
+          - git
+          - ruby
         state: present
         update_cache: true

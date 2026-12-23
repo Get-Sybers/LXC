@@ -1,0 +1,59 @@
+# {{ ansible_managed }}
+# GitLab fetches for the mirror. gitlab_mirror_fetch.rb runs inside GitLab, as
+# GitLab's own user, and does one thing: when gitlab-mirror-sync asks over the
+# Unix socket below, it has GitLab read one upstream repository into one project
+# of the mirror group. It never writes to an upstream.
+[Unit]
+Description=GitLab mirror fetch (inside GitLab)
+Documentation=file://{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_fetch.rb
+After=network-online.target gitlab-runsvdir.service
+Wants=network-online.target
+# Nothing to do until the role's server entry point has configured the guest.
+ConditionPathExists={{ lxc_gitlab_mirror_config_dir }}/config.json
+
+[Service]
+User=git
+Group=git
+# To read the configuration, and to hand the socket to the service's group.
+SupplementaryGroups={{ lxc_gitlab_mirror_sync_user }}
+Environment=GITLAB_MIRROR_CONFIG={{ lxc_gitlab_mirror_config_dir }}/config.json
+Environment=GITLAB_MIRROR_CLIENTS={{ lxc_gitlab_mirror_sync_user }}
+# The GitHub token reaches GitLab here and nowhere else: a root-only file, copied
+# into a private directory only this unit's process can read.
+LoadCredential=github-token:{{ lxc_gitlab_mirror_config_dir }}/github-token
+RuntimeDirectory={{ lxc_gitlab_mirror_fetch_socket | dirname | basename }}
+RuntimeDirectoryMode=0711
+ExecStart=/opt/gitlab/bin/gitlab-rails runner {{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_fetch.rb
+Restart=always
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+# When memory runs out, this goes before GitLab's database does.
+OOMScoreAdjust=500
+# Least-privilege sandbox (premise rule 11), as far as GitLab's own code allows.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=-/var/opt/gitlab -/var/log/gitlab {{ lxc_gitlab_mirror_data_path }}
+InaccessiblePaths=-{{ lxc_gitlab_mirror_state_dir }}
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

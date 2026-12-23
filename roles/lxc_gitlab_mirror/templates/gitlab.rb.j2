@@ -48,11 +48,12 @@ gitaly['configuration'] = {
 {% for check in lxc_gitlab_mirror_fsck_ignore %}
       { key: 'fsck.{{ check }}', value: 'ignore' },
       { key: 'fetch.fsck.{{ check }}', value: 'ignore' },
-      { key: 'receive.fsck.{{ check }}', value: 'ignore' },
 {% endfor %}
     ],
   },
 }
+# GitLab does every fetch of the mirror itself; the largest take hours.
+gitlab_rails['gitlab_shell_git_timeout'] = {{ lxc_gitlab_mirror_fetch_timeout }}
 gitlab_rails['lfs_enabled'] = true
 gitlab_rails['lfs_storage_path'] = '{{ lxc_gitlab_mirror_data_path }}/lfs-objects'
 gitlab_rails['packages_enabled'] = true
@@ -71,6 +72,9 @@ gitlab_pages['enable'] = false
 gitlab_rails['gitlab_default_projects_features_builds'] = false
 gitlab_rails['gitlab_default_projects_features_container_registry'] = false
 gitlab_rails['incoming_email_enabled'] = false
+# There is no mail server in the guest. To have GitLab mail the reports' issues,
+# turn this on and name one in lxc_gitlab_mirror_gitlab_rb_extra.
+gitlab_rails['gitlab_email_enabled'] = false
 gitlab_rails['usage_ping_enabled'] = false
 # The administrator's password is written once, on the first reconfigure, from
 # the environment; GitLab must not also keep it in a file.

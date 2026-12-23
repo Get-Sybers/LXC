@@ -5,10 +5,11 @@ galaxy_info:
   author: Get-Sybers
   description: >-
     Deploy a GitLab Community Edition mirror of every repository a GitHub
-    account depends on (what it owns, what it and the accounts it follows have
-    starred, and everything those name, followed to the end), with full
-    history, refreshed weekly by a sandboxed sync service that uses the gh CLI,
-    in a hardened Debian LXC. The container itself comes from lxc_guest.
+    account depends on (what it owns and has starred, what the accounts it
+    follows own and have starred, and what those name), with full history, in
+    a hardened Debian LXC. GitLab fetches by itself, once a week, only what is
+    new, with a read-only token kept in 1Password; nothing is pushed to GitHub.
+    The container itself comes from lxc_guest.
   company: Get-Sybers
   license: AGPL-3.0-only
   min_ansible_version: "2.19.0"

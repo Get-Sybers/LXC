@@ -32,7 +32,7 @@
         ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
       register: __lxc_gitlab_mirror_settings
       no_log: true
-    - name: "bot | Close sign-up, turn usage data and Auto DevOps off and let the bot force-push mirrored branches"
+    - name: "bot | Close sign-up, turn off usage data, Auto DevOps and mirroring to other hosts, turn on the repository check"
       ansible.builtin.uri:
         url: "{{ __lxc_gitlab_mirror_api }}/application/settings"
         method: PUT
@@ -45,18 +45,13 @@
           signup_enabled: false
           usage_ping_enabled: false
           auto_devops_enabled: false
-          default_branch_protection_defaults:
-            allowed_to_push:
-              - access_level: 40
-            allowed_to_merge:
-              - access_level: 40
-            allow_force_push: true
-            developer_can_initial_push: false
+          # GitLab's own push mirroring: nobody can set a project up to write to an upstream.
+          mirror_available: false
+          # GitLab checks every repository object by object once a month, and tells the sync service.
+          repository_checks_enabled: true
       when: >-
-        __lxc_gitlab_mirror_settings.json.signup_enabled | bool
-        or __lxc_gitlab_mirror_settings.json.usage_ping_enabled | default(false) | bool
-        or __lxc_gitlab_mirror_settings.json.auto_devops_enabled | default(false) | bool
-        or not (__lxc_gitlab_mirror_settings.json.default_branch_protection_defaults.allow_force_push | default(false) | bool)
+        __lxc_gitlab_mirror_settings.json | dict2items | selectattr('key', 'in', __lxc_gitlab_mirror_want_settings) | items2dict
+        != __lxc_gitlab_mirror_want_settings | dict2items | selectattr('key', 'in', __lxc_gitlab_mirror_settings.json) | items2dict
       changed_when: true
       no_log: true
 
@@ -178,10 +173,10 @@
         body_format: json
         body:
           name: gitlab-mirror-sync
+          # The API, and reading repositories. It writes none: GitLab fetches by itself.
           scopes:
             - api
             - read_repository
-            - write_repository
           expires_at: "{{ '%Y-%m-%d' | strftime(now(utc=true).timestamp() + lxc_gitlab_mirror_bot_token_days | int * 86400) }}"
         status_code:
           - 201

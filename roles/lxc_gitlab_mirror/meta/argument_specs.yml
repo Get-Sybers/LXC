@@ -26,7 +26,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.2.0"
+        default: "0.3.0"
         description: >-
           This repository's release of the gitlab-mirror template (X.Y.Z): names the artifact and the tag; server refuses a guest
           baked at another.
@@ -235,7 +235,6 @@ argument_specs:
           - "curl"
           - "gpg"
           - "git"
-          - "git-lfs"
           - "gh"
           - "python3"
           - "openssl"
@@ -314,7 +313,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.2.0"
+        default: "0.3.0"
         description: "The template release the guest must carry."
       lxc_gitlab_mirror_gitlab_version:
         type: "str"
@@ -452,7 +451,38 @@ argument_specs:
         type: "str"
         required: false
         default: "Sun *-*-* 03:00:00"
-        description: "systemd OnCalendar of the weekly run."
+        description: >-
+          When the weekly run starts, as systemd's OnCalendar. It asks GitHub what is new and has GitLab fetch only that.
+      lxc_gitlab_mirror_requests_per_minute:
+        type: "int"
+        required: false
+        default: 20
+        description: >-
+          Requests to any one host for a git repository, in a minute; 0 for no limit.
+      lxc_gitlab_mirror_large_repo_gb:
+        type: "int"
+        required: false
+        default: 2
+        description: >-
+          Of repositories larger than this, one is fetched at a time.
+      lxc_gitlab_mirror_backup_skip_branches:
+        type: "list"
+        required: false
+        elements: "str"
+        description: >-
+          Branches (globs) whose overwritten tips are not kept. Default: those dependency bots rewrite (defaults/main.yml).
+      lxc_gitlab_mirror_fetch_timeout:
+        type: "int"
+        required: false
+        default: 21600
+        description: >-
+          Seconds GitLab may take to fetch one repository.
+      lxc_gitlab_mirror_fetch_socket:
+        type: "str"
+        required: false
+        default: "/run/gitlab-mirror/fetch.sock"
+        description: >-
+          The Unix socket gitlab-mirror-fetch.service answers on.
       lxc_gitlab_mirror_budget_gb:
         type: "int"
         required: false
@@ -509,6 +539,13 @@ argument_specs:
         required: false
         default: false
         description: "Count a repository named only by a GitHub Actions workflow or an action's uses: as a reference."
+      lxc_gitlab_mirror_reference_ignore_sources:
+        type: "list"
+        required: false
+        elements: "str"
+        default: []
+        description: >-
+          Repositories (globs) that are mirrored without looking at what they name.
       lxc_gitlab_mirror_concurrency:
         type: "int"
         required: false
@@ -524,11 +561,6 @@ argument_specs:
         required: false
         default: 16384
         description: "Manifests and lockfiles larger than this are not parsed."
-      lxc_gitlab_mirror_fsck_period_weeks:
-        type: "int"
-        required: false
-        default: 4
-        description: "Every repository is fsck'd once in this many weeks."
       lxc_gitlab_mirror_failing_after_runs:
         type: "int"
         required: false
@@ -554,17 +586,6 @@ argument_specs:
         required: false
         default: 14
         description: "The report warns this many days before the GitHub token expires."
-      lxc_gitlab_mirror_keep_work_clones:
-        type: "bool"
-        required: false
-        default: false
-        description: >-
-          Keep working clones between runs (a second copy of every repository) instead of re-reading them from GitLab.
-      lxc_gitlab_mirror_skip_recent_hours:
-        type: "int"
-        required: false
-        default: 72
-        description: "A run started again after an interruption skips what it fetched this recently (M6: resume)."
       lxc_gitlab_mirror_lfs:
         type: "bool"
         required: false
@@ -643,3 +664,31 @@ argument_specs:
         required: false
         default: "gitlab-mirror"
         description: "Hostname of the CT; also its key in the play inventory."
+  secrets:
+    short_description: "Read the mirror's credentials from 1Password on the node, for the play's server step."
+    description:
+      - >-
+        Reads the GitHub token and GitLab's administrator password from the 1Password items named here, through
+        lxc_onepassword_item's read, and keeps them in memory for the play that runs server. A credential passed with -e is
+        not looked up.
+    options:
+      lxc_gitlab_mirror_github_token_item:
+        type: "str"
+        required: false
+        default: ""
+        description: "Title of the 1Password item that holds the read-only GitHub token."
+      lxc_gitlab_mirror_github_token_field:
+        type: "str"
+        required: false
+        default: "password"
+        description: "Label of the field it is in."
+      lxc_gitlab_mirror_root_password_item:
+        type: "str"
+        required: false
+        default: ""
+        description: "Title of the 1Password item that holds GitLab's initial administrator password."
+      lxc_gitlab_mirror_root_password_field:
+        type: "str"
+        required: false
+        default: "password"
+        description: "Label of the field it is in."

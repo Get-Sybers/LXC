@@ -50,8 +50,8 @@
   loop:
     - "{{ lxc_gitlab_mirror_gitlab_ctl }}"
     - "{{ lxc_gitlab_mirror_sync_bin }}"
+    - "{{ lxc_gitlab_mirror_sync_lib }}/gitlab_mirror_fetch.rb"
     - /usr/bin/gh
-    - /usr/bin/git-lfs
 - name: "server | The baked programs are present"
   ansible.builtin.assert:
     that: __lxc_gitlab_mirror_baked.results | rejectattr('stat.exists') | list | length == 0
@@ -77,9 +77,10 @@
       - lxc_gitlab_mirror_github_token | length > 0
       - (lxc_gitlab_mirror_tls_cert | length > 0) == (lxc_gitlab_mirror_tls_key | length > 0)
     fail_msg: >-
-      lxc_gitlab_mirror_root_password (12 characters or more) and lxc_gitlab_mirror_github_token
-      must be set, and lxc_gitlab_mirror_tls_cert and _key given together or not at all: pass the
-      vaulted inventory/secrets/gitlab-mirror.yml with -e (inventory/secrets/README.md shows it).
+      The administrator password (12 characters or more) and the GitHub token must be there, and
+      lxc_gitlab_mirror_tls_cert and _key given together or not at all. Name the 1Password items they are
+      kept in (lxc_gitlab_mirror_root_password_item, lxc_gitlab_mirror_github_token_item) and pass the vaulted
+      inventory/secrets/onepassword.yml with -e, or pass the values themselves (inventory/secrets/README.md).
     quiet: true
   no_log: true
 - name: "server | Name the host, the API and the CA the sync service trusts"
@@ -295,8 +296,18 @@
   vars:
     __lxc_gitlab_mirror_stamp: "{{ __lxc_gitlab_mirror_rb.checksum | default('') }} {{ lxc_gitlab_mirror_gitlab_version }}"
   changed_when: true
+  failed_when: false
   no_log: true
   register: __lxc_gitlab_mirror_reconfigure
+  notify: Restart GitLab's fetch service
+- name: "server | The reconfigure succeeded"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_reconfigure is skipped or __lxc_gitlab_mirror_reconfigure.rc == 0
+    fail_msg: >-
+      gitlab-ctl reconfigure failed (exit {{ __lxc_gitlab_mirror_reconfigure.rc | default('none') }}). Its output may hold a
+      secret and is not shown here; the newest file under /var/log/gitlab/reconfigure/ inside the container says what
+      went wrong.
+    quiet: true
 - name: "server | Record what was applied"
   ansible.builtin.copy:
     content: "{{ __lxc_gitlab_mirror_rb.checksum | default('') }} {{ lxc_gitlab_mirror_gitlab_version }}\n"
@@ -335,7 +346,7 @@
 # --- The bot, the group and the tokens -------------------------------------------
 - name: "server | The mirror group, its bot and the bot's token"
   ansible.builtin.include_tasks: bot.yml
-- name: "server | Store the GitHub token (secret; root-only, handed to the unit as a credential)"
+- name: "server | Store the GitHub token (secret; root-only, handed to the two units as a credential)"
   ansible.builtin.copy:
     content: "{{ lxc_gitlab_mirror_github_token | trim }}\n"
     dest: "{{ lxc_gitlab_mirror_config_dir }}/github-token"
@@ -343,6 +354,7 @@
     group: root
     mode: "0600"
   no_log: true
+  notify: Restart GitLab's fetch service
 
 # --- The sync service -------------------------------------------------------------
 - name: "server | Write the sync service's configuration (no secrets)"
@@ -352,6 +364,7 @@
     owner: root
     group: "{{ lxc_gitlab_mirror_sync_user }}"
     mode: "0640"
+  notify: Restart GitLab's fetch service
   vars:
     __lxc_gitlab_mirror_sync_config: >-
       {{ {
@@ -362,6 +375,7 @@
         'storage_path': lxc_gitlab_mirror_data_path,
         'github_token_file': lxc_gitlab_mirror_config_dir ~ '/github-token',
         'gitlab_token_file': lxc_gitlab_mirror_config_dir ~ '/gitlab-token',
+        'fetch_socket': lxc_gitlab_mirror_fetch_socket,
         'budget_gb': lxc_gitlab_mirror_budget_gb,
         'max_repo_gb': lxc_gitlab_mirror_max_repo_gb,
         'size_allow': lxc_gitlab_mirror_size_allow,
@@ -370,19 +384,20 @@
         'release_include': lxc_gitlab_mirror_release_include,
         'reference_hosts': lxc_gitlab_mirror_reference_hosts,
         'reference_depth': lxc_gitlab_mirror_reference_depth,
+        'reference_ignore_sources': lxc_gitlab_mirror_reference_ignore_sources,
         'scan_workflows': lxc_gitlab_mirror_scan_workflows | bool,
+        'requests_per_minute': lxc_gitlab_mirror_requests_per_minute,
         'concurrency': lxc_gitlab_mirror_concurrency,
+        'large_repo_gb': lxc_gitlab_mirror_large_repo_gb,
+        'backup_skip_branches': lxc_gitlab_mirror_backup_skip_branches,
         'max_scan_file_kb': lxc_gitlab_mirror_max_scan_file_kb,
         'max_manifest_kb': lxc_gitlab_mirror_max_manifest_kb,
-        'fsck_period_weeks': lxc_gitlab_mirror_fsck_period_weeks,
         'free_reserve_percent': lxc_gitlab_mirror_free_reserve_percent,
         'failing_after_runs': lxc_gitlab_mirror_failing_after_runs,
         'attempts': lxc_gitlab_mirror_attempts,
         'notify_failure_ratio': lxc_gitlab_mirror_notify_failure_ratio,
         'notify_webhook': lxc_gitlab_mirror_notify_webhook,
         'token_warn_days': lxc_gitlab_mirror_token_warn_days,
-        'keep_work_clones': lxc_gitlab_mirror_keep_work_clones | bool,
-        'skip_recent_hours': lxc_gitlab_mirror_skip_recent_hours,
         'lfs': lxc_gitlab_mirror_lfs | bool,
         'deps_dev_url': lxc_gitlab_mirror_deps_dev_url,
         'galaxy_url': lxc_gitlab_mirror_galaxy_url,
@@ -403,13 +418,16 @@
     group: root
     mode: "0644"
   notify: Restart the sync timer
-- name: "server | Enable and start the weekly timer"
+- name: "server | Enable and start the fetch service and the weekly timer"
   ansible.builtin.systemd_service:
-    name: gitlab-mirror-sync.timer
+    name: "{{ item }}"
     enabled: true
     state: started
     daemon_reload: true
-- name: "server | Apply any pending reload before verifying"
+  loop:
+    - gitlab-mirror-fetch.service
+    - gitlab-mirror-sync.timer
+- name: "server | Apply any pending restart or reload before verifying"
   ansible.builtin.meta: flush_handlers
 - name: "server | Verify GitLab, the bot's token, the GitHub token and the schedule"
   ansible.builtin.include_tasks: verify.yml

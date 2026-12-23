@@ -43,7 +43,23 @@
     fail_msg: >-
       GitHub refused lxc_gitlab_mirror_github_token (gh api user exited
       {{ __lxc_gitlab_mirror_verify_github.rc }}). Issue a new read-only token
-      (doc/howto/deploy-gitlab-mirror.md) and put it in the vaulted secrets file.
+      (doc/howto/deploy-gitlab-mirror.md), put it in its 1Password item, and run this play again.
+    quiet: true
+- name: "verify | GitLab's fetch service answers, and this GitLab has what it needs (it takes a minute to start)"
+  ansible.builtin.command:
+    argv:
+      - "{{ lxc_gitlab_mirror_sync_bin }}"
+      - check
+  register: __lxc_gitlab_mirror_verify_fetch
+  changed_when: false
+  check_mode: false
+  failed_when: false
+- name: "verify | Assert GitLab can fetch for the mirror"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_verify_fetch.rc == 0
+    fail_msg: >-
+      {{ (__lxc_gitlab_mirror_verify_fetch.stdout ~ ' ' ~ __lxc_gitlab_mirror_verify_fetch.stderr) | trim }}
+      Inspect `journalctl -u gitlab-mirror-fetch` inside the container.
     quiet: true
 - name: "verify | Read the timer's next run"
   ansible.builtin.command:
@@ -61,7 +77,7 @@
     that: "'ActiveState=active' in __lxc_gitlab_mirror_verify_timer.stdout"
     fail_msg: "gitlab-mirror-sync.timer is not active: {{ __lxc_gitlab_mirror_verify_timer.stdout }}"
     success_msg: >-
-      GitLab is up at {{ __lxc_gitlab_mirror_url }}, the bot can write {{ lxc_gitlab_mirror_group_path }}/,
-      GitHub accepts the token, and the weekly sync is armed
+      GitLab is up at {{ __lxc_gitlab_mirror_url }} ({{ __lxc_gitlab_mirror_verify_fetch.stdout | trim }}), GitHub accepts the
+      token, and the weekly run is armed
       ({{ __lxc_gitlab_mirror_verify_timer.stdout_lines | select('match', '^Next') | first | default('') }}).
     quiet: true

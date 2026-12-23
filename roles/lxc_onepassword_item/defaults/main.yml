@@ -13,3 +13,5 @@ lxc_onepassword_item_title: ""
 lxc_onepassword_item_category: api_credential
 lxc_onepassword_item_fields: []
 lxc_onepassword_item_state: present
+# The field `read` reads, by its label.
+lxc_onepassword_item_field: password

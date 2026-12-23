@@ -5,20 +5,23 @@ account's own repositories (and those of the organisations it administers), ever
 that an account it follows owns or has starred, and every repository any of those names in its text, manifests, submodules or imports. Each one is a
 private GitLab project with all branches, all tags and the full history, fetched again once a week. Nothing is ever pruned or removed.
 
-GitLab's pull mirroring is a paid feature, so a sync service inside the container does the work: `gitlab-mirror-sync`, a standard-library
-Python program that makes every GitHub call through the `gh` CLI, runs as the unprivileged `gitlab-mirror` user under a sandboxed
-`systemd` unit, and writes to GitLab only as a bot that owns the `mirror` group and nothing else. Its contract (the pool, the path rule,
-the statuses, the report, the queries) is [`doc/reference/gitlab-mirror-sync.md`](../../doc/reference/gitlab-mirror-sync.md).
+GitLab does the fetching itself, with the code its own importers use. Keeping a repository up to date is what it charges for, so
+`gitlab-mirror-fetch.service`, a small Ruby program run inside GitLab, asks it to. `gitlab-mirror-sync`, a standard-library Python program
+under an unprivileged user, decides what is due: once a week it asks GitHub what is new, with the token and at a modest pace, has that
+fetched, and looks into it for repositories the mirror does not have yet. **Nothing is ever pushed to an upstream.** The contract of both
+(the pool, the path rule, the pace, the statuses, the report, the queries) is
+[`doc/reference/gitlab-mirror-sync.md`](../../doc/reference/gitlab-mirror-sync.md).
 
 The image is baked, not installed: `bake` runs inside a build rootfs (from [`templates/gitlab-mirror`](../../templates/gitlab-mirror/README.md)
-via `playbooks/bake-template.yml`) and puts GitLab, `gh`, `git-lfs`, the sync program and its units into the released template. The
+via `playbooks/bake-template.yml`) and puts GitLab, `gh`, the two programs and their units into the released template. The
 container itself is not this role's business: `container`, `connect` and `remove` hand the placement, with the persistent data as
 mount point `mp0`, to [`lxc_guest`](../lxc_guest/README.md). `server` runs in the booted CT, refuses a guest without the baseline marker
 or without the `gitlab-mirror` template marker at this role's version, and does only the site-specific rest.
 
-- **Privilege:** `container`/`connect`/`remove` run as root on the Proxmox node; `server` and `sync` run as root inside the CT (over
-  `community.proxmox.proxmox_pct_remote`). The sync service runs as `gitlab-mirror`, with both tokens handed to it as `systemd` credentials.
-- **Collections:** `community.proxmox` (through `lxc_guest`) and `ansible.builtin`.
+- **Privilege:** `secrets`/`container`/`connect`/`remove` run on the Proxmox node, the last three as root; `server` and `sync` run as root
+  inside the CT (over `community.proxmox.proxmox_pct_remote`). The sync service runs as `gitlab-mirror`, the fetch service as GitLab's own
+  `git`; both get the GitHub token as a `systemd` credential.
+- **Collections:** `community.proxmox` (through `lxc_guest`), `onepassword.connect` (through `lxc_onepassword_item`) and `ansible.builtin`.
 - **Idempotent:** yes. `server` reports `changed=0` on a settled guest: GitLab is reconfigured only when `gitlab.rb`, the certificate or
   the version changed, and the bot's token is reissued only when it is missing, revoked or within `lxc_gitlab_mirror_bot_token_renew_days`
   of expiry. `bake` is run once per release into a fresh rootfs.
@@ -28,10 +31,11 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 
 | `tasks_from` | Where it runs | What it does |
 | --- | --- | --- |
-| `bake` | the build rootfs (chroot) | `gh`, `git`, `git-lfs`, `python3`, `openssl` from Debian; a local empty package that provides `openssh-server`; GitLab's repository signed-by its key after the fingerprint check; `gitlab-ce` at the pinned version, not configured; the sync program (its self-test must pass), its user, its units and the timer's wants link; no configuration, no start |
+| `bake` | the build rootfs (chroot) | `gh`, `git`, `python3`, `openssl` from Debian; a local empty package that provides `openssh-server`; GitLab's repository signed-by its key after the fingerprint check; `gitlab-ce` at the pinned version, not configured; the two programs (the sync program's self-test must pass, GitLab's own Ruby must read the other), the service user, the units and their wants links; no configuration, no start |
+| `secrets` | node | read the GitHub token and GitLab's administrator password from the 1Password items the inventory names, through `lxc_onepassword_item`'s `read`; in memory only |
 | `container` | node (`localhost`/`local`) | `lxc_guest` ensure path with this role's placement, the persistent data (`mp0`), the template URL and checksum; the CT joins `gitlab_mirror` |
 | `connect` | node | add the running CT to `gitlab_mirror` through `lxc_guest` (no ensure path) |
-| `server` | inside the CT | assert the markers, the baked programs, the inputs and that the data path is a mount point; open HTTPS to the allowed sources; place or generate the certificate; write `gitlab.rb` and reconfigure when it changed; create the `mirror` group, its bot and the bot's token through GitLab's REST API; store the GitHub token; write `config.json` and the schedule; verify GitLab, both tokens and the timer |
+| `server` | inside the CT | assert the markers, the baked programs, the inputs and that the data path is a mount point; open HTTPS to the allowed sources; place or generate the certificate; write `gitlab.rb` and reconfigure when it changed; create the `mirror` group, its bot and the bot's token through GitLab's REST API; store the GitHub token; write `config.json` and the schedule; start the fetch service and the timer; verify GitLab, both tokens, the fetch service and the timer |
 | `sync` | inside the CT | start `run`, `dry-run` or `repo` (one repository) through `gitlab-mirror-sync@.service` |
 | `remove` | node | `lxc_guest` `remove` with this role's placement (needs `-e lxc_guest_confirm_destroy=true`); a data volume goes with it, a node directory stays |
 
@@ -48,20 +52,21 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 | `lxc_gitlab_mirror_gitlab_version` | `19.7.0` | GitLab CE release the image carries; `server` refuses a template that carries another. Set in `templates/gitlab-mirror/template.yml` for the bake. |
 | `lxc_gitlab_mirror_apt_key_fingerprint` | GitLab's package repository signing key | The bake refuses a key with any other fingerprint. |
 | `lxc_gitlab_mirror_schedule` | `Sun *-*-* 03:00:00` | When the weekly run starts; a missed run starts at the next boot. |
+| `lxc_gitlab_mirror_requests_per_minute` / `_concurrency` / `_large_repo_gb` | `20` / `2` / `2` | The pace: git requests to any one host, repositories at once, and the size from which one is fetched at a time. |
 | `lxc_gitlab_mirror_budget_gb` | `0` (none) | No budget by default: the volume, less the free-space reserve, is the limit. A number caps new repositories; existing ones keep updating. |
 | `lxc_gitlab_mirror_free_reserve_percent` | `15` | Free space kept for repacking; a run stops before free space falls under half of it. |
 | `lxc_gitlab_mirror_max_repo_gb` / `_size_allow` | `0` (none) / `[]` | One repository above the limit is skipped and reported, unless allowed. |
 | `lxc_gitlab_mirror_reference_depth` | `1` | Levels references are followed from the seed; `0` follows them to the end. |
 | `lxc_gitlab_mirror_scan_workflows` | `false` | Whether a repository named only by a GitHub Actions workflow counts as a reference. |
+| `lxc_gitlab_mirror_reference_ignore_sources` | `[]` | Repositories mirrored without looking at what they name (a data set that lists tens of thousands). |
 | `lxc_gitlab_mirror_include` / `_exclude` / `_release_include` | `[]` | `host/owner/name` (globs allowed): always mirrored / never mirrored / release files copied too. |
-| `lxc_gitlab_mirror_concurrency` | `2` | Clones and fetches at once. |
-| `lxc_gitlab_mirror_root_password` | `""` | **Secret, required.** GitLab's initial administrator password. |
-| `lxc_gitlab_mirror_github_token` | `""` | **Secret, required.** The read-only GitHub token. |
+| `lxc_gitlab_mirror_github_token_item` / `_root_password_item` | `""` | The 1Password items that hold the read-only GitHub token and GitLab's initial administrator password; `_field` names another field than `password`. |
+| `lxc_gitlab_mirror_github_token` / `_root_password` | `""` | **Secret.** The values themselves, from a vaulted file, for a site without 1Password. |
 | `lxc_gitlab_mirror_tls_cert` / `_key` / `_ca` | `""` | A certificate for the host (PEM); empty generates a self-signed one the sync service trusts. |
 
 ## Dependencies
 
-None declared. `lxc_guest` is composed at the point of need (`container.yml`, `connect.yml`, `remove.yml`). PVE API auth is supplied by
+None declared. `lxc_guest` (`container.yml`, `connect.yml`, `remove.yml`) and `lxc_onepassword_item` (`secrets.yml`) are composed at the point of need. PVE API auth is supplied by
 the playbook through the `group/community.proxmox.proxmox` module-defaults group reading the documented `PROXMOX_*` environment variables.
 
 ## Usage
@@ -79,17 +84,24 @@ operator procedure is [`doc/howto/deploy-gitlab-mirror.md`](../../doc/howto/depl
   with fixed ids (`lxc_gitlab_mirror_uids`), and `server` keeps a copy there of `gitlab-secrets.json` and the certificate. With
   `lxc_gitlab_mirror_data_host_dir` set, a CT destroyed and deployed again comes back as the same GitLab, its projects, administrator
   password and certificate included. `server` refuses to start over a database whose keys are gone.
-- **Tokens.** The GitHub token and the bot's GitLab token are root-only files (`0600`) handed to the sync unit with `LoadCredential=`;
-  the program passes them to `gh` through `GH_TOKEN` and to `git` through `GIT_CONFIG_*` environment variables, never in an argument list,
-  a URL or a log line. Every task that carries one is `no_log`. The bot is not an administrator, may not create personal projects or
-  top-level groups, and is Owner of the `mirror` group only. `server` reaches GitLab's administrator API with a token that lives one day,
-  issued by `gitlab-rails runner` straight into a `no_log` task, never a file, and revoked at the end of `bot.yml` whatever happens.
+- **Tokens.** The GitHub token stays in 1Password; Ansible reads it when the play runs and stores it in the CT as a root-only file (`0600`),
+  which reaches the two units with `LoadCredential=`. The sync program passes it to `gh` through `GH_TOKEN`; the fetch program hands it to
+  GitLab as a header for one fetch at a time, and GitLab does not store it. Neither it nor the bot's token appears in an argument list, a URL
+  or a log line, and every task that carries one is `no_log`. The bot is not an administrator, may not create personal projects or top-level
+  groups, is Owner of the `mirror` group only, and its token cannot write to a repository. `server` reaches GitLab's administrator API with a
+  token that lives one day, issued by `gitlab-rails runner` straight into a `no_log` task, never a file, and revoked at the end of `bot.yml`
+  whatever happens.
+- **Read-only towards the world.** Neither program has a command that writes to an upstream, the GitHub token has read permissions only, and
+  `server` switches GitLab's own push mirroring off for the whole instance.
+- **GitLab's internals.** The fetch program calls the methods GitLab's importers call, which are not a public API. The image pins the GitLab
+  release they were tested with, and the program checks for each by name when it starts.
 - **The administrator password** is passed to the first `gitlab-ctl reconfigure` in the environment (`GITLAB_ROOT_PASSWORD`) and is not
   kept in `gitlab.rb` or in `/etc/gitlab/initial_root_password`. Change it in GitLab afterwards; the role never rewrites it.
 - **Sandbox.** The sync unit runs with no capabilities, `NoNewPrivileges`, a read-only root with only its state directory writable,
-  private `/tmp` and devices, the kernel protections and the `@system-service` syscall filter. GitLab's own supervisor
-  (`gitlab-runsvdir`) starts every GitLab service as root and each drops to its own user, so it keeps its capabilities; a drop-in takes
-  away what it never needs (private `/tmp`, no `/home`, kernel modules, logs and clock, realtime, personality).
+  private `/tmp` and devices, the kernel protections and the `@system-service` syscall filter. The fetch unit runs under the same, with
+  GitLab's data directories writable and the sync service's state out of its sight; it answers on a Unix socket only the sync service's group
+  can open. GitLab's own supervisor (`gitlab-runsvdir`) starts every GitLab service as root and each drops to its own user, so it keeps its
+  capabilities; a drop-in takes away what it never needs (private `/tmp`, no `/home`, kernel modules, logs and clock, realtime, personality).
 - **Firewall.** Inbound HTTPS only, restricted to `lxc_gitlab_mirror_allowed_sources` when that is set; egress is open (GitHub, deps.dev
   and every public git host a reference points to).
 - **Upgrades** are deliberate: apt pins `gitlab-ce` to the baked version and `skip-auto-reconfigure` stops a package upgrade from
@@ -97,5 +109,5 @@ operator procedure is [`doc/howto/deploy-gitlab-mirror.md`](../../doc/howto/depl
 
 The `gitlab_mirror_negative` Molecule scenario proves `server` stops at the baseline assertion on a guest that carries no marker, before
 any change. The `gitlab_mirror_sync` scenario runs the sync program's self-test on the Debian substrate: the parsers, the path rule, and
-a round trip on local repositories proving that a branch deleted upstream is kept, that a force-push, a moved tag and a branch replaced
-by a directory of branches keep their old tips, and that a reference is mirrored but not followed further.
+a rehearsal of weekly runs on local repositories proving that a new star, a change and the dependency a change adds come in by themselves,
+that nothing unchanged is fetched, and that a failed or interrupted fetch is made up for. GitLab's side is proven on a live node.

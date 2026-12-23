@@ -11,7 +11,7 @@ lxc_gitlab_mirror_hostname: gitlab-mirror
 # gitlab-mirror/template.yml sets the same X.Y.Z for the bake): it names the
 # artifact, the release tag and the template marker, and server refuses a
 # guest baked at another. Raised with every change to the image.
-lxc_gitlab_mirror_template_version: "0.2.0"
+lxc_gitlab_mirror_template_version: "0.3.0"
 lxc_gitlab_mirror_template_name: "gitlab-mirror"
 lxc_gitlab_mirror_template_file: >-
   debian-13-gitlab-mirror_{{ lxc_gitlab_mirror_template_version }}_{{ lxc_gitlab_mirror_arch }}.tar.zst
@@ -90,16 +90,16 @@ lxc_gitlab_mirror_apt_key_fingerprint: "F6403F6544A38863DAA0B6E03F01618A51312F3F
 lxc_gitlab_mirror_apt_uri: https://packages.gitlab.com/gitlab/gitlab-ce/debian/trixie
 lxc_gitlab_mirror_apt_suite: trixie
 lxc_gitlab_mirror_apt_components: main
-# What the image carries beside GitLab: gh for every GitHub call, git and
-# git-lfs for the mirror itself, python3 for the sync service (standard library
-# only), openssl for the self-signed certificate, and the tools the apt key
-# check needs. All from Debian.
+# What the image carries beside GitLab: gh for every GitHub call, git for
+# reading a repository's files back from GitLab, python3 for the sync service
+# (standard library only), openssl for the self-signed certificate, and the tools
+# the apt key check needs. All from Debian. (GitLab brings its own git and does
+# every fetch itself.)
 lxc_gitlab_mirror_bake_packages:
   - ca-certificates
   - curl
   - gpg
   - git
-  - git-lfs
   - gh
   - python3
   - openssl
@@ -132,6 +132,10 @@ lxc_gitlab_mirror_uids:
   gitlab_psql: 903
   sync: 904
 lxc_gitlab_mirror_gitlab_ctl: /opt/gitlab/bin/gitlab-ctl
+# Where the sync service asks GitLab to fetch: the Unix socket of
+# gitlab-mirror-fetch.service, which runs inside GitLab. Under /run, in the
+# directory the unit makes.
+lxc_gitlab_mirror_fetch_socket: /run/gitlab-mirror/fetch.sock
 # The markers server asserts before configuring anything.
 lxc_gitlab_mirror_baseline_marker: "{{ lxc_baseline_marker_path }}"
 lxc_gitlab_mirror_template_marker: "{{ lxc_template_marker_path }}"
@@ -168,9 +172,13 @@ lxc_gitlab_mirror_time_zone: UTC
 # before a power cut, never the database's consistency; the next run writes them
 # again. It is what makes a pool of hard disks fast enough.
 lxc_gitlab_mirror_db_synchronous_commit: "off"
+# How long GitLab may take to fetch one repository, in seconds. GitLab's own
+# default is 3 hours; the largest repositories take longer on an ordinary line.
+lxc_gitlab_mirror_fetch_timeout: 21600
 # Defects of old commits (a malformed date, an address without brackets) that
-# GitLab's object check would refuse a whole repository for. History is mirrored
-# as it is. The checks for objects that attack a client that clones them stay on.
+# GitLab's object check would refuse a whole repository for, when it fetches one
+# and in its monthly check. History is mirrored as it is. The checks for objects
+# that attack a client that clones them stay on.
 lxc_gitlab_mirror_fsck_ignore:
   - badDate
   - badDateOverflow
@@ -198,9 +206,21 @@ lxc_gitlab_mirror_bot_token_days: 364
 lxc_gitlab_mirror_bot_token_renew_days: 30
 
 # --- The sync service (W1-W4, ST1-ST6, R1-R5) -------------------------------------
-# systemd OnCalendar for the weekly run; a run missed while the host was off
-# starts at the next boot (Persistent=true).
+# When the weekly run starts (systemd OnCalendar). It asks GitHub what is new, and
+# has GitLab fetch that and nothing else. The first run takes days, and the timer
+# does not start a second one meanwhile. A run missed while the host was off starts
+# at the next boot (Persistent=true).
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
+# --- Throttling: the mirror is in no hurry
+# Requests to any one host for a git repository, in a minute. GitHub publishes no
+# limit for them. Its API is asked once a second at most, and 1000 requests an hour
+# of the token's 5000 are left to whatever else uses the account.
+lxc_gitlab_mirror_requests_per_minute: 20
+# Repositories fetched at once; of those larger than large_repo_gb, one.
+lxc_gitlab_mirror_concurrency: 2
+lxc_gitlab_mirror_large_repo_gb: 2
+# (To cap the bandwidth too, add rate=<megabytes a second> to
+# lxc_gitlab_mirror_net0: Proxmox shapes the container's interface with it.)
 # The storage budget in GB. 0, the default: no budget — the mirror grows until
 # the free-space reserve below is reached. A number caps it: past it, new
 # repositories are skipped and reported, existing ones keep updating.
@@ -218,6 +238,10 @@ lxc_gitlab_mirror_size_allow: []
 lxc_gitlab_mirror_include: []
 lxc_gitlab_mirror_exclude: []
 lxc_gitlab_mirror_release_include: []
+# Repositories (globs) that are mirrored without looking at what they name: a
+# data set that lists every project with a security advisory names tens of
+# thousands that nothing in the pool has to do with.
+lxc_gitlab_mirror_reference_ignore_sources: []
 # Hosts references are followed to; empty follows every public HTTPS git host.
 lxc_gitlab_mirror_reference_hosts: []
 # How far references are followed from the seed. 1: every repository that a seed
@@ -228,27 +252,22 @@ lxc_gitlab_mirror_reference_depth: 1
 # `uses:` counts as a reference. (The workflow files are part of the history and
 # are mirrored with it either way; GitLab runs nothing.)
 lxc_gitlab_mirror_scan_workflows: false
-# Clones and fetches at once. GitHub publishes no limit for git traffic, so
-# this stays low.
-lxc_gitlab_mirror_concurrency: 2
+# Branches (globs) that machines rewrite all the time: when one is overwritten
+# upstream, its old tip is not kept. Every other one is, as a mirror-backup/ tag.
+lxc_gitlab_mirror_backup_skip_branches:
+  - dependabot/*
+  - renovate/*
+  - pre-commit-ci-update-config
 lxc_gitlab_mirror_max_scan_file_kb: 1024
 lxc_gitlab_mirror_max_manifest_kb: 16384
-# Every repository is fsck'd once in this many weeks.
-lxc_gitlab_mirror_fsck_period_weeks: 4
 lxc_gitlab_mirror_failing_after_runs: 2
 lxc_gitlab_mirror_attempts: 3
-# A failed run, an integrity error, an expiring token or a failure ratio above
-# this opens an issue in mirror/reports (GitLab mails the group's members) and,
-# when set, POSTs to the webhook.
+# A failed run, a repository GitLab's own monthly check finds damaged, an expiring
+# token or a failure ratio above this opens an issue in mirror/reports (one that is
+# open already gets a comment, once a day) and, when set, POSTs to the webhook.
 lxc_gitlab_mirror_notify_failure_ratio: 0.05
 lxc_gitlab_mirror_notify_webhook: ""
 lxc_gitlab_mirror_token_warn_days: 14
-# Keep each repository's working clone between runs: saves the weekly local
-# re-read from GitLab at the cost of a second copy of every repository.
-lxc_gitlab_mirror_keep_work_clones: false
-# A run started again after an interruption skips what was fetched this
-# recently, so it resumes rather than starting over (shorter than a week).
-lxc_gitlab_mirror_skip_recent_hours: 72
 lxc_gitlab_mirror_lfs: true
 lxc_gitlab_mirror_deps_dev_url: https://api.deps.dev/v3
 lxc_gitlab_mirror_galaxy_url: https://galaxy.ansible.com
@@ -260,10 +279,20 @@ lxc_gitlab_mirror_extra_config: {}
 lxc_gitlab_mirror_sync_action: dry-run
 lxc_gitlab_mirror_sync_repo: ""
 
-# --- Secrets: the vaulted inventory/secrets/gitlab-mirror.yml, passed with -e ----
-# server refuses to run while either is empty. The root password is GitLab's
-# initial administrator password (set once; managed in GitLab afterwards). The
-# GitHub token is read-only and reads your repositories, stars and follows
-# (doc/howto/deploy-gitlab-mirror.md says how to issue it).
+# --- Secrets: kept in 1Password, read by Ansible when the play runs ----------------
+# The root password is GitLab's initial administrator password (set once; managed
+# in GitLab afterwards). The GitHub token is read-only and reads your repositories,
+# stars and follows (doc/howto/deploy-gitlab-mirror.md says how to issue it).
+# Name the 1Password item each is in, and the field: `secrets` reads them through
+# the Connect server the vaulted inventory/secrets/onepassword.yml gives access to,
+# and server hands the token to the container as a root-only file. To renew the
+# token, change it in 1Password and run the deploy play again.
+lxc_gitlab_mirror_github_token_item: ""
+lxc_gitlab_mirror_github_token_field: password
+lxc_gitlab_mirror_root_password_item: ""
+lxc_gitlab_mirror_root_password_field: password
+# Without 1Password: the values themselves, from a vaulted file passed with -e
+# (inventory/secrets/README.md). They win over the items. server refuses to run
+# while either value is missing.
 lxc_gitlab_mirror_root_password: ""
 lxc_gitlab_mirror_github_token: ""

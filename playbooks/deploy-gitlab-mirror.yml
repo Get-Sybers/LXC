@@ -2,20 +2,21 @@
 # Deploy the GitLab mirror in a hardened Debian LXC. Play 1 ensures the CT, with
 # its persistent data mounted, on the node through lxc_guest; play 2 runs lxc_guest's
 # baseline inside it (no SSH daemon, no container runtime); play 3 configures
-# GitLab, the mirror group, its bot and both tokens, and arms the weekly sync.
+# GitLab, the mirror group, its bot and both tokens, and starts the mirror.
 # Run ON the node that will host the CT (hosts: localhost, connection: local).
 #
 # PVE API auth is read from community.proxmox's documented PROXMOX_* environment
 # variables — export PROXMOX_TOKEN_ID + PROXMOX_TOKEN_SECRET (preferred) or
 # PROXMOX_PASSWORD (with PROXMOX_USER). GitLab's administrator password and the
-# read-only GitHub token come from the vaulted secrets file:
+# read-only GitHub token are kept in 1Password: the inventory names the items, and
+# the vaulted file with the access to the Connect server is all that is passed:
 #
 #   ansible-playbook playbooks/deploy-gitlab-mirror.yml -e lxc_gitlab_mirror_vmid=<id> \
-#     -e @inventory/secrets/gitlab-mirror.yml --ask-vault-pass
+#     -e @inventory/secrets/onepassword.yml --ask-vault-pass
 #
-# The placement vars live in inventory/group_vars/all/gitlab_mirror.yml. The
-# first sync starts at the scheduled time; playbooks/sync-gitlab-mirror.yml
-# starts a dry run or a run by hand.
+# The placement vars live in inventory/group_vars/all/gitlab_mirror.yml. The first
+# run starts at the scheduled time, and one a week keeps the mirror up to date;
+# playbooks/sync-gitlab-mirror.yml starts a dry run or a run by hand.
 - name: "Create the GitLab mirror LXC on the node"
   hosts: localhost
   connection: local
@@ -41,6 +42,10 @@
     - name: "Node admission gate"
       ansible.builtin.include_role:
         name: get_sybers.lxc.lxc_preflight
+    - name: "Read the credentials 1Password holds"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: secrets
     - name: "Ensure the GitLab mirror LXC exists and is reachable"
       ansible.builtin.include_role:
         name: get_sybers.lxc.lxc_gitlab_mirror
@@ -56,6 +61,10 @@
 - name: "Configure and verify the GitLab mirror inside the LXC"
   hosts: gitlab_mirror
   gather_facts: false
+  vars:
+    # What the node read from 1Password. A value passed with -e wins over it.
+    lxc_gitlab_mirror_github_token: "{{ hostvars['localhost'].__lxc_gitlab_mirror_secrets.lxc_gitlab_mirror_github_token | default('') }}"
+    lxc_gitlab_mirror_root_password: "{{ hostvars['localhost'].__lxc_gitlab_mirror_secrets.lxc_gitlab_mirror_root_password | default('') }}"
   tasks:
     - name: "Certificate, gitlab.rb, reconfigure, bot and tokens, sync schedule, verify"
       ansible.builtin.include_role:
