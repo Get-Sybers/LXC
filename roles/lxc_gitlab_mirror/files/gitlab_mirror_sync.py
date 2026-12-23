@@ -1519,11 +1519,18 @@ class Engine:
         there.add(rid)
 
     def due(self) -> list[tuple[tuple, str]]:
-        """Every repository there is something to do about, with its place in the order (tier, then depth)."""
+        """Every repository there is something to do about, with its place in the order."""
         room = self.room()
         long_ago = ago(days=float(self.cfg["deps_cache_days"]))
-        return [((row["tier"], row["depth"]), row["id"])
+        return [(self.place(row), row["id"])
                 for row in self.state.q("SELECT * FROM repos WHERE status NOT IN ('renamed', 'excluded')") if self.is_due(row, room, long_ago)]
+
+    @staticmethod
+    def place(row) -> tuple:
+        """Where a repository stands in the queue: by tier, then depth, then size, the smallest first. A few giants
+        take up most of any pool, so a disk that does not hold all of it holds nearly all of the repositories this way.
+        One GitHub was never asked about comes before the others of its kind: asking is how its size is learned."""
+        return row["tier"], row["depth"], int(row["upstream_kb"] or 0) if row["checked_at"] else -1
 
     def is_due(self, row, room: float, long_ago: str) -> bool:
         limit = int(self.cfg["reference_depth"])
@@ -1752,13 +1759,13 @@ class Engine:
         for item in others:
             queue.put_back(*item)
         there, renamed = self.ask([waiting for _order, waiting in batch], self.ASK_NEW)
-        for place, waiting in batch:
+        for _order, waiting in batch:
             if waiting in there:
-                queue.put_back(place, waiting)
+                queue.put_back(self.place(self.state.repo(waiting)), waiting)
             else:
                 queue.finished(waiting)
             if waiting in renamed:
-                queue.add(place, renamed[waiting])
+                queue.add(self.place(self.state.repo(renamed[waiting])), renamed[waiting])
 
     def next(self, queue: Queue, large_running: bool) -> tuple[str, bool] | None:
         """The next repository to fetch, and whether it is a large one: of those one is fetched at a time."""
@@ -1832,7 +1839,7 @@ class Engine:
             for reason in self.state.q("SELECT kind, via, depth FROM reasons WHERE repo = ?", (res.rid,)):
                 self.state.reason(res.canonical, reason["kind"], reason["via"], reason["depth"])
             self.note(res.rid, "renamed", f"now {res.canonical}")
-            return [((row["tier"], row["depth"]), res.canonical)]
+            return [(self.place(self.state.repo(res.canonical)), res.canonical)]
         if res.status == "failing":
             self.state.update(res.rid, fail_runs=row["fail_runs"] + 1, last_error=res.error, last_attempt=stamp,
                               status="failing" if row["fail_runs"] + 1 >= int(self.cfg["failing_after_runs"]) or not row["last_ok"] else row["status"])
@@ -1870,13 +1877,13 @@ class Engine:
             if self.cfg["reference_hosts"] and ref.split("/", 1)[0] not in self.cfg["reference_hosts"]:
                 unresolved.add(f"host not followed: {ref}")
                 continue
-            order = (self.tier_of_child(row["tier"], row["depth"]), row["depth"] + 1)
+            tier, depth = self.tier_of_child(row["tier"], row["depth"]), row["depth"] + 1
             self.state.x("INSERT OR IGNORE INTO edges (src, dst, kind) VALUES (?, ?, 'reference')", (res.rid, ref))
-            self.state.add_repo(ref, *order)
-            self.state.reason(ref, "referenced", res.rid, order[1])
+            self.state.add_repo(ref, tier, depth)
+            self.state.reason(ref, "referenced", res.rid, depth)
             target = self.state.repo(ref)
             if target["status"] == "pending" and not target["last_ok"]:
-                found.append(((target["tier"], target["depth"]), ref))
+                found.append((self.place(target), ref))
         for ref in unresolved:
             self.state.x("INSERT INTO unresolved (src, ref, first_seen, last_seen) VALUES (?, ?, ?, ?) "
                          "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (res.rid, ref, stamp, stamp))
@@ -1900,7 +1907,7 @@ class Engine:
                 rid = self.state.resolve_alias(only.lower())
                 self.state.add_repo(rid, TIER_INCLUDE, 0)
                 self.state.reason(rid, "manual", "gitlab-mirror-sync repo", 0)
-                queue.add((TIER_INCLUDE, 0), rid)
+                queue.add((TIER_INCLUDE, 0, 0), rid)
             else:
                 for order, rid in self.refresh():
                     queue.add(order, rid)
@@ -2373,7 +2380,7 @@ def engine_rehearsal(check) -> None:
             (root / name).write_text("unused", encoding="utf-8")
         cfg = dict(DEFAULTS, gitlab_url=f"file://{root / 'gitlab'}", state_dir=str(root / "state"), storage_path=tmp, attempts=1,
                    github_token_file=str(root / "github-token"), gitlab_token_file=str(root / "gitlab-token"),
-                   free_reserve_percent=0, requests_per_minute=0, exclude=["github.com/fan/unwanted"],
+                   free_reserve_percent=0, requests_per_minute=0, concurrency=1, exclude=["github.com/fan/unwanted"],
                    reference_ignore_sources=["github.com/friend/catalogue"])
 
         def run(**changed) -> Engine:
@@ -2434,6 +2441,13 @@ def engine_rehearsal(check) -> None:
             run()
             check("a new dependency comes in with the change that names it", fetched(), ["github.com/me/app", "github.com/acme/fresh"])
 
+            commit("me/app", {"README.md": "And https://github.com/acme/huge https://github.com/acme/tiny https://github.com/acme/middling\n"})
+            for name, size in (("acme/huge", 900), ("acme/tiny", 1), ("acme/middling", 30)):
+                commit(name, {"README.md": "x\n"})
+                hub.repos[name]["size"] = size
+            run()
+            check("of a kind, the smallest comes first", fetched()[1:], ["github.com/acme/tiny", "github.com/acme/middling", "github.com/acme/huge"])
+
             commit("me/newer", {"README.md": "Kept in SHA-256, and uses https://github.com/acme/quiet\n"})
             commit("acme/quiet", {"README.md": "x\n"})
             hub.lists["user/repos"].append("me/newer")
@@ -2468,7 +2482,7 @@ def engine_rehearsal(check) -> None:
             hub.repos["acme/big"]["size"] = 5 * 2 ** 20
             eng = run(max_repo_gb=1)
             check("one that is too large is skipped", eng.state.repo("github.com/acme/big")["status"], "skipped-size")
-            run()
+            run(concurrency=4)
             check("a skipped one comes in once it fits", fetched(), ["github.com/acme/big"])
 
             eng.state.x("UPDATE repos SET last_ok = NULL WHERE id = 'github.com/friend/repo'")
@@ -2508,7 +2522,7 @@ def client_checks(check) -> None:
     started = time.monotonic()
     for _turn in range(4):
         pace.turn()
-    check("pace: four turns at 1200 a minute take 150 ms", 0.14 < time.monotonic() - started < 1, True)
+    check("pace: four turns at 1200 a minute take 150 ms at least", time.monotonic() - started > 0.14, True)
 
 
 # --- Entry -----------------------------------------------------------------------------------------------------

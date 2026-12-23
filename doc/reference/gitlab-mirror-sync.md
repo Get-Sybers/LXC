@@ -38,7 +38,8 @@ run missed while the host was off starts at the next boot). A run takes a lock, 
    the mirror does not have yet joins the queue at once. A new dependency so comes in with the change that names it.
 4. **Report.**
 
-Steps 2 and 3 share one queue, ordered by tier, then depth (below). A run that was cut off and is started again goes on where it stopped,
+Steps 2 and 3 share one queue, ordered by tier, then depth (below), then size, the smallest first: a few giants take up most of a pool, so a
+disk that does not hold all of it holds nearly all of its repositories this way. A run that was cut off and is started again goes on where it stopped,
 because every repository is recorded as it finishes.
 
 ## The pool and its tiers
