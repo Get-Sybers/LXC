@@ -1,0 +1,60 @@
+---
+# Node directories mounted into the guest (lxc_guest_bind_mounts). Included by
+# create between the CT's creation and its start. A running CT whose mounts
+# changed is shut down here, and create's start brings it back with them.
+- name: "bind_mounts | Read the ids the node maps an unprivileged guest's root to"
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /etc/subuid
+    - /etc/subgid
+  register: __lxc_guest_subid
+# Owned by the guest's root, so root in the guest can hand subdirectories to its
+# service users, and 0755 so those users can reach theirs.
+- name: "bind_mounts | The directories exist on the node, owned by the guest's root"
+  ansible.builtin.file:
+    path: "{{ item.value.source }}"
+    state: directory
+    owner: "{{ __lxc_guest_subid.results[0].content | b64decode | regex_search('(?m)^root:([0-9]+):', '\\1') | first }}"
+    group: "{{ __lxc_guest_subid.results[1].content | b64decode | regex_search('(?m)^root:([0-9]+):', '\\1') | first }}"
+    mode: "0755"
+  loop: "{{ lxc_guest_bind_mounts | dict2items }}"
+  loop_control:
+    label: "{{ item.value.source }}"
+- name: "bind_mounts | Write the mount points to the CT's config (an API token may not)"
+  ansible.builtin.lineinfile:
+    path: "/etc/pve/lxc/{{ lxc_guest_vmid }}.conf"
+    regexp: "^{{ item.key }}:"
+    line: >-
+      {{ item.key }}: {{ item.value.source }},mp={{ item.value.path }}{{
+      (',mountoptions=' ~ item.value.options) if item.value.options | default('') | length > 0 else '' }}
+    insertbefore: '^\['
+    firstmatch: true
+    create: false
+  loop: "{{ lxc_guest_bind_mounts | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: __lxc_guest_binds
+- name: "bind_mounts | Read whether the container is running"
+  ansible.builtin.command:
+    argv:
+      - pct
+      - status
+      - "{{ lxc_guest_vmid }}"
+  register: __lxc_guest_bind_status
+  changed_when: false
+  check_mode: false
+- name: "bind_mounts | Shut a running container down so its next start mounts them"  # noqa: no-handler
+  ansible.builtin.command:
+    argv:
+      - pct
+      - shutdown
+      - "{{ lxc_guest_vmid }}"
+      - --timeout
+      - "{{ lxc_guest_create_timeout }}"
+      - --forceStop
+      - "1"
+  changed_when: true
+  when:
+    - __lxc_guest_binds is changed
+    - "'status: running' in __lxc_guest_bind_status.stdout"

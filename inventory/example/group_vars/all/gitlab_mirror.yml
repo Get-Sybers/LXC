@@ -19,13 +19,20 @@ lxc_gitlab_mirror_external_url: "CHANGE-ME"
 # Who may reach HTTPS: your LAN's prefix keeps the mirror LAN-only. Empty
 # allows any source. CHANGE-ME, e.g. ["192.0.2.0/24"].
 lxc_gitlab_mirror_allowed_sources: []
-# The repository volume (mp0): local SSD or a local ZFS pool, never NFS. The
-# estimate for the full pool is about 3 TB (1 to 14 TB); start at 4 TB, run a
-# dry run, then grow the volume (pct resize) to match. There is no budget: the
-# volume is the limit, less the free space kept for repacking.
+# Where everything persistent lives (mp0): repositories, GitLab's database, its
+# keys and the sync state. A directory on the node outlives the CT, and a CT
+# deployed again over it is the same GitLab: name one on local SSD or a local ZFS
+# pool, never NFS (e.g. /srv/node-data/gitlab-mirror). Empty: a volume of the size below,
+# created with the CT and destroyed with it. Run a dry run before settling on a
+# size. There is no budget: the disk is the limit, less the free space kept for
+# repacking.
+lxc_gitlab_mirror_data_host_dir: ""
 lxc_gitlab_mirror_data_storage: "{{ lxc_storage }}"
 lxc_gitlab_mirror_data_gb: 4096
 lxc_gitlab_mirror_budget_gb: 0
+# How far references are followed from the seed: 1 is what the seed itself
+# names, 0 is to the end.
+lxc_gitlab_mirror_reference_depth: 1
 # When the weekly run starts (systemd OnCalendar).
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
 # Overrides of the computed pool: host/owner/name, globs allowed.

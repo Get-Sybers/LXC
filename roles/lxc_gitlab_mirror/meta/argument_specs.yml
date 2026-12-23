@@ -26,7 +26,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.1.0"
+        default: "0.2.0"
         description: >-
           This repository's release of the gitlab-mirror template (X.Y.Z): names the artifact and the tag; server refuses a guest
           baked at another.
@@ -111,6 +111,22 @@ argument_specs:
         required: false
         default: "gitlab_mirror"
         description: "Play-inventory group the running CT is added to."
+      lxc_gitlab_mirror_data_host_dir:
+        type: "str"
+        required: false
+        default: ""
+        description: >-
+          A directory on the node mounted at the data path (mp0). It outlives the CT: a CT deployed again over it is the same
+          GitLab. Empty: a volume created with the CT, from the storage and size below, and destroyed with it.
+      lxc_gitlab_mirror_data_host_options:
+        type: "str"
+        required: false
+        default: "noatime;nodev;noexec;nosuid"
+        description: "Proxmox mountoptions of that directory, `;` between them."
+      lxc_gitlab_mirror_bind_mounts:
+        type: "dict"
+        required: false
+        description: "Node directories handed to lxc_guest. Computed default: mp0 from lxc_gitlab_mirror_data_host_dir."
       lxc_gitlab_mirror_data_storage:
         type: "str"
         required: false
@@ -134,7 +150,7 @@ argument_specs:
       lxc_gitlab_mirror_mounts:
         type: "dict"
         required: false
-        description: "Mount points handed to lxc_guest. Computed default: mp0 from the four data inputs above."
+        description: "Volumes handed to lxc_guest. Computed default: mp0 from the data inputs above, or none with a host directory."
   connect:
     short_description: "Add the running GitLab mirror LXC to the play inventory through lxc_guest (no ensure path)."
     options:
@@ -168,6 +184,12 @@ argument_specs:
         configuring it, the sync program, its user and its units, and the weekly timer's wants link. Everything site-specific
         is left to server.
     options:
+      lxc_gitlab_mirror_uids:
+        type: "dict"
+        required: false
+        description: >-
+          The fixed uid and gid of every account that owns something on the persistent data (git, gitlab_www, gitlab_redis,
+          gitlab_psql, sync), so a rebuilt CT's accounts own it too.
       lxc_gitlab_mirror_gitlab_version:
         type: "str"
         required: false
@@ -263,10 +285,36 @@ argument_specs:
         writes the sync configuration and schedule, and verifies GitLab, both tokens and the timer. It installs nothing: GitLab
         and the sync service come from the template.
     options:
+      lxc_gitlab_mirror_uids:
+        type: "dict"
+        required: false
+        description: >-
+          The fixed uid and gid of every account that owns something on the persistent data (git, gitlab_www, gitlab_redis,
+          gitlab_psql, sync), so a rebuilt CT's accounts own it too.
+      lxc_gitlab_mirror_keep_dir:
+        type: "str"
+        required: false
+        description: >-
+          Where server keeps a copy of gitlab-secrets.json and the certificate, to put back in a rebuilt CT. Computed default:
+          config under the data path.
+      lxc_gitlab_mirror_db_dir:
+        type: "str"
+        required: false
+        description: "PostgreSQL's directory. Computed default: postgresql under the data path."
+      lxc_gitlab_mirror_db_synchronous_commit:
+        type: "str"
+        required: false
+        default: "off"
+        description: "PostgreSQL's synchronous_commit. off risks the last moments before a power cut, never consistency."
+      lxc_gitlab_mirror_fsck_ignore:
+        type: "list"
+        required: false
+        elements: "str"
+        description: "git fsck message ids GitLab accepts in mirrored history (defects of old commits). Default: defaults/main.yml."
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.1.0"
+        default: "0.2.0"
         description: "The template release the guest must carry."
       lxc_gitlab_mirror_gitlab_version:
         type: "str"
@@ -419,8 +467,8 @@ argument_specs:
       lxc_gitlab_mirror_max_repo_gb:
         type: "int"
         required: false
-        default: 20
-        description: "Per-repository size limit."
+        default: 0
+        description: "Per-repository size limit; 0 for none."
       lxc_gitlab_mirror_size_allow:
         type: "list"
         required: false
@@ -451,6 +499,16 @@ argument_specs:
         elements: "str"
         default: []
         description: "Hosts references are followed to; empty follows every public HTTPS git host."
+      lxc_gitlab_mirror_reference_depth:
+        type: "int"
+        required: false
+        default: 1
+        description: "Levels references are followed from the seed: 1 is what the seed itself names, 0 is to the end."
+      lxc_gitlab_mirror_scan_workflows:
+        type: "bool"
+        required: false
+        default: false
+        description: "Count a repository named only by a GitHub Actions workflow or an action's uses: as a reference."
       lxc_gitlab_mirror_concurrency:
         type: "int"
         required: false
@@ -517,6 +575,11 @@ argument_specs:
         required: false
         default: "https://api.deps.dev/v3"
         description: "The deps.dev API that resolves package names to source repositories."
+      lxc_gitlab_mirror_galaxy_url:
+        type: "str"
+        required: false
+        default: "https://galaxy.ansible.com"
+        description: "The Ansible Galaxy server that resolves collection and role names to source repositories."
       lxc_gitlab_mirror_deps_cache_days:
         type: "int"
         required: false

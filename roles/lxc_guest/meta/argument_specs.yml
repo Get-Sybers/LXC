@@ -100,6 +100,13 @@ argument_specs:
         description: >-
           Extra volumes as Proxmox mount points (mpN -> "storage:size-in-GB,mp=/path[,backup=1]"),
           created with the CT; empty for none.
+      lxc_guest_bind_mounts:
+        type: dict
+        required: false
+        default: {}
+        description: >-
+          Node directories mounted into the guest (mpN -> source, path and optionally options). Created if absent, owned
+          by the guest's root, and left alone when the guest is destroyed; empty for none.
       lxc_guest_features:
         type: list
         elements: str

@@ -61,6 +61,9 @@
     firstmatch: true
     create: false
   when: lxc_guest_cap_drop | length > 0
+- name: "create | Mount the node's directories into it"
+  ansible.builtin.include_tasks: bind_mounts.yml
+  when: lxc_guest_bind_mounts | length > 0
 - name: "create | Start the container"
   ansible.builtin.command:
     argv: [pct, start, "{{ lxc_guest_vmid }}"]

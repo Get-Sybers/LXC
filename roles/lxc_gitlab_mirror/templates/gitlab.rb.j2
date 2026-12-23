@@ -24,8 +24,18 @@ nginx['client_max_body_size'] = 0
 # and GitLab's own SSH server stays off.
 gitlab_sshd['enable'] = false
 
-# The repositories, LFS objects, release files and backups live on the data
-# volume, not the rootfs.
+# The database, the repositories, LFS objects, release files and backups live on
+# the persistent data, not the rootfs, under accounts whose ids never change.
+user['uid'] = {{ lxc_gitlab_mirror_uids.git }}
+user['gid'] = {{ lxc_gitlab_mirror_uids.git }}
+web_server['uid'] = {{ lxc_gitlab_mirror_uids.gitlab_www }}
+web_server['gid'] = {{ lxc_gitlab_mirror_uids.gitlab_www }}
+redis['uid'] = {{ lxc_gitlab_mirror_uids.gitlab_redis }}
+redis['gid'] = {{ lxc_gitlab_mirror_uids.gitlab_redis }}
+postgresql['uid'] = {{ lxc_gitlab_mirror_uids.gitlab_psql }}
+postgresql['gid'] = {{ lxc_gitlab_mirror_uids.gitlab_psql }}
+postgresql['dir'] = '{{ lxc_gitlab_mirror_db_dir }}'
+postgresql['synchronous_commit'] = '{{ lxc_gitlab_mirror_db_synchronous_commit }}'
 gitaly['configuration'] = {
   storage: [
     {
@@ -33,6 +43,15 @@ gitaly['configuration'] = {
       path: '{{ lxc_gitlab_mirror_data_path }}/repositories',
     },
   ],
+  git: {
+    config: [
+{% for check in lxc_gitlab_mirror_fsck_ignore %}
+      { key: 'fsck.{{ check }}', value: 'ignore' },
+      { key: 'fetch.fsck.{{ check }}', value: 'ignore' },
+      { key: 'receive.fsck.{{ check }}', value: 'ignore' },
+{% endfor %}
+    ],
+  },
 }
 gitlab_rails['lfs_enabled'] = true
 gitlab_rails['lfs_storage_path'] = '{{ lxc_gitlab_mirror_data_path }}/lfs-objects'

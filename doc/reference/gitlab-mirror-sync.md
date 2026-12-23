@@ -12,11 +12,12 @@ run missed while the host was off starts at the next boot). A run takes a lock, 
 finishes before the next starts. It does five things, in order:
 
 1. **Refresh the seed** from GitHub with `gh api`: `user/repos` (owned), the repositories of every organisation where the account's
-   membership is `admin` (owned), `user/starred`, and `users/<login>/starred` for every account in `user/following`.
+   membership is `admin` (owned), `user/starred`, and `users/<login>/repos` and `users/<login>/starred` for every account in
+   `user/following`. An account that no longer answers is reported and does not stop the run.
 2. **Fetch every mirrored repository.** One that finished within `skip_recent_hours` (72) is skipped, so a run that was cut off and
    started again resumes rather than starting over.
-3. **Discover references** in every repository whose default branch moved since it was last scanned.
-4. **Mirror the new repositories**, scanning each in turn, until no new repository turns up.
+3. **Discover references** in every repository within `reference_depth` of the seed whose default branch moved since it was last scanned.
+4. **Mirror the new repositories**, and scan those still within `reference_depth`.
 5. **Write the report.**
 
 Steps 2 to 4 share one priority queue, ordered by tier then depth (below). `concurrency` workers clone and scan while the main thread
@@ -29,11 +30,11 @@ owns the queue and the state.
 | owned | repositories the account owns, its organisations' included; the include list | last |
 | starred | starred by the account | |
 | dependencies of owned | named directly by an owned repository | |
-| starred by followed | starred by an account it follows | |
-| deeper dependencies | every other reference, at any depth | first |
+| owned or starred by followed | owned or starred by an account it follows | |
+| other dependencies | every other reference | first |
 
 A repository's tier and depth are the lowest any of its reasons gives it, and every reason is recorded (S4): `owned`, `starred`,
-`starred-by <login>`, `referenced <repository>` at a depth, `include`, `manual`. The include list (`lxc_gitlab_mirror_include`) is always
+`owned-by <login>`, `starred-by <login>`, `referenced <repository>` at a depth, `include`, `manual`. The include list (`lxc_gitlab_mirror_include`) is always
 mirrored, whatever the size or the budget. The exclude list is never mirrored. Nothing is removed automatically (S3): an unstar or an
 unfollow leaves the mirror copy in place.
 
@@ -45,15 +46,21 @@ of these (D2):
 | Source | Read from |
 | --- | --- |
 | Submodules | `.gitmodules` (relative URLs resolved against the repository's own) |
-| CI | `uses: owner/repo@ref` in `.github/workflows/*.yml` and `action.yml` |
-| Manifests and lockfiles | `package.json`, `package-lock.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `poetry.lock`, `uv.lock`, `go.mod`, `Cargo.toml`, `Cargo.lock`, `Gemfile`, `Gemfile.lock`, `*.gemspec`, `*.csproj`/`*.fsproj`/`*.vbproj`, `packages.config`, `Directory.Packages.props`, `pom.xml`, `build.gradle(.kts)`, `Package.swift`, `Package.resolved` |
-| Any text file | every URL naming a repository: on GitHub, GitLab, Bitbucket, Codeberg, sourcehut, Gitea, Salsa, Framagit, Gitee or SourceForge, as `https://<forge>/<owner>/<name>`; on any other host only with a `.git` suffix or in a git context, so a documentation link is never taken for a repository |
+| CI (only with `scan_workflows`) | `.github/workflows/*.yml`, and `uses: owner/repo@ref` in them and in `action.yml` |
+| Manifests and lockfiles | `package.json`, `package-lock.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `poetry.lock`, `uv.lock`, `go.mod`, `Cargo.toml`, `Cargo.lock`, `Gemfile`, `Gemfile.lock`, `*.gemspec`, `*.csproj`/`*.fsproj`/`*.vbproj`, `packages.config`, `Directory.Packages.props`, `pom.xml`, `build.gradle(.kts)`, `Package.swift`, `Package.resolved`, Ansible's `requirements.yml` and `galaxy.yml` |
+| Imports | Go, Python and JavaScript/TypeScript source. The standard library and the repository's own modules are left out. A Java, C#, Rust or Ruby import does not lead to a package, so those are read from their manifests |
+| Any text file | every bare forge path (`github.com/<owner>/<name>`) and every URL naming a repository: on GitHub, GitLab, Bitbucket, Codeberg, sourcehut, Gitea, Salsa, Framagit, Gitee or SourceForge, as `https://<forge>/<owner>/<name>`; on any other host only with a `.git` suffix or in a git context, so a documentation link is never taken for a repository |
 
 Binary files are skipped, and so are text files over `max_scan_file_kb` (1024) or manifests over `max_manifest_kb` (16384). A package
 name is resolved to its source repository through [deps.dev](https://deps.dev) (npm, PyPI, Go, Cargo, Maven, NuGet, RubyGems), and the
-answer is cached for `deps_cache_days` (30) (D3). Go modules and Swift packages that name their repository are used directly. A
+answer is cached for `deps_cache_days` (30) (D3). An Ansible collection or role is resolved through [Galaxy](https://galaxy.ansible.com).
+An index that does not answer is asked again by the next run, never recorded as "no repository". Go modules and Swift packages that name their repository are used directly. A
 reference that resolves to nothing is listed in `unresolved.txt` beside the report (D4). References are followed to any public HTTPS git
-host, or only to `reference_hosts` when that is set (D8).
+host, or only to `reference_hosts` when that is set (D8). An IP address or a private name (`.lan`, `.internal`, …) is never followed, so
+a mirrored text cannot point the service at the network it runs in.
+
+`reference_depth` says how far: `1`, the default, mirrors what the seed names and does not follow what those name in turn; `0` follows
+to the end, which in practice is most of public GitHub. A dead reference is asked about again once in `deps_cache_days`.
 
 ## Identity and the GitLab path
 
@@ -71,9 +78,10 @@ name, beside one line per host for all the rest (M5).
 
 - **Everything, always** (M1): all branches, all tags, full history. The service fetches upstream into a scratch namespace, moves each
   local branch and tag to its upstream tip, and pushes `refs/heads/*` and `refs/tags/*` to GitLab.
-- **Nothing is pruned** (M3). A branch or tag deleted upstream stays. A branch that moves other than fast-forward (a force-push), and any
+- **Nothing is pruned** (M3). (When upstream replaces a branch `a` with branches `a/…`, git cannot hold both: `a` stays as its backup tag.) A branch or tag deleted upstream stays. A branch that moves other than fast-forward (a force-push), and any
   tag that moves, keeps its old tip as the tag `mirror-backup/<UTC time>/heads/<branch>` or `…/tags/<tag>`.
-- **Git LFS objects** of a repository whose `.gitattributes` uses LFS are fetched and pushed with it. **Release files** are copied, as
+- **Git LFS objects** of a repository whose `.gitattributes` uses LFS are fetched and pushed with it. Objects upstream has lost are a
+  warning in the report, and the git history is mirrored without them. **Release files** are copied, as
   GitLab generic packages (`release/<tag>/<file>`), for repositories on `release_include` only. Wikis, issues and pull requests are not
   copied (M7).
 - Each repository is worked on in a transient clone that is filled from GitLab, then from upstream, and deleted afterwards. Set
@@ -83,7 +91,7 @@ name, beside one line per host for all the rest (M5).
 
 The budget (`budget_gb`, `0` by default: none) and the free-space reserve (`free_reserve_percent`, room for repacking) stop **new** repositories. Existing ones
 keep updating, and each skipped repository is reported (ST2, ST6). A run stops before free space falls under half the reserve. One
-repository over `max_repo_gb` is skipped unless it matches `size_allow` (ST4). A new repository's size is the one GitHub reports
+repository over `max_repo_gb` (`0` by default: no limit) is skipped unless it matches `size_allow` (ST4). A new repository's size is the one GitHub reports
 before the clone, or the clone's own size for other hosts.
 
 ## Status (R2)

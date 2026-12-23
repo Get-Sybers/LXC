@@ -3,31 +3,26 @@
 # GitLab's own REST API (premise rule 7). The administrator's API is reached
 # with a token that lives one day, issued by gitlab-rails and revoked at the
 # end whatever happens. Every task that carries a token is no_log.
-- name: "bot | Place the bootstrap script (root-only)"
-  ansible.builtin.template:
-    src: bootstrap-token.rb.j2
-    dest: "{{ lxc_gitlab_mirror_config_dir }}/bootstrap-token.rb"
-    owner: root
-    group: root
-    mode: "0600"
-  # Placed and removed on every run (the always: below), so never a change.
-  changed_when: false
-- name: "bot | Issue the one-day administrator token"
+# gitlab-rails runs as GitLab's own user, which reads nothing of root's: the
+# script goes in on stdin and the token comes back on stdout, so neither is ever
+# a file.
+- name: "bot | Issue the one-day administrator token (secret)"
   ansible.builtin.command:
-    argv: [gitlab-rails, runner, "{{ lxc_gitlab_mirror_config_dir }}/bootstrap-token.rb"]
+    argv:
+      - gitlab-rails
+      - runner
+      - "-"
+    stdin: "{{ lookup('ansible.builtin.template', 'bootstrap-token.rb.j2') }}"
+  register: __lxc_gitlab_mirror_boot
   changed_when: false
+  no_log: true
 - name: "bot | Talk to the API with it, then revoke it"
   block:
-    - name: "bot | Read the bootstrap token (secret)"
-      ansible.builtin.slurp:
-        src: "{{ lxc_gitlab_mirror_config_dir }}/bootstrap-token"
-      register: __lxc_gitlab_mirror_boot
-      no_log: true
     - name: "bot | Name the API and the headers"
       ansible.builtin.set_fact:
         __lxc_gitlab_mirror_api: "{{ __lxc_gitlab_mirror_url }}/api/v4"
         __lxc_gitlab_mirror_admin_headers:
-          PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_boot.content | b64decode | trim }}"
+          PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_boot.stdout_lines | last | trim }}"
       no_log: true
 
     - name: "bot | Read the instance settings"
@@ -37,7 +32,7 @@
         ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
       register: __lxc_gitlab_mirror_settings
       no_log: true
-    - name: "bot | Close sign-up, turn usage data off and let the bot force-push mirrored branches"
+    - name: "bot | Close sign-up, turn usage data and Auto DevOps off and let the bot force-push mirrored branches"
       ansible.builtin.uri:
         url: "{{ __lxc_gitlab_mirror_api }}/application/settings"
         method: PUT
@@ -49,14 +44,18 @@
         __lxc_gitlab_mirror_want_settings:
           signup_enabled: false
           usage_ping_enabled: false
+          auto_devops_enabled: false
           default_branch_protection_defaults:
-            allowed_to_push: [{ access_level: 40 }]
-            allowed_to_merge: [{ access_level: 40 }]
+            allowed_to_push:
+              - access_level: 40
+            allowed_to_merge:
+              - access_level: 40
             allow_force_push: true
             developer_can_initial_push: false
       when: >-
         __lxc_gitlab_mirror_settings.json.signup_enabled | bool
         or __lxc_gitlab_mirror_settings.json.usage_ping_enabled | default(false) | bool
+        or __lxc_gitlab_mirror_settings.json.auto_devops_enabled | default(false) | bool
         or not (__lxc_gitlab_mirror_settings.json.default_branch_protection_defaults.allow_force_push | default(false) | bool)
       changed_when: true
       no_log: true
@@ -85,7 +84,8 @@
           admin: false
           projects_limit: 0
           can_create_group: false
-        status_code: [201]
+        status_code:
+          - 201
       when: __lxc_gitlab_mirror_bot_lookup.json | length == 0
       register: __lxc_gitlab_mirror_bot_created
       changed_when: true
@@ -101,7 +101,9 @@
         url: "{{ __lxc_gitlab_mirror_api }}/groups/{{ lxc_gitlab_mirror_group_path | urlencode }}"
         headers: "{{ __lxc_gitlab_mirror_admin_headers }}"
         ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
-        status_code: [200, 404]
+        status_code:
+          - 200
+          - 404
       register: __lxc_gitlab_mirror_group_lookup
       no_log: true
     - name: "bot | Create the mirror group (private)"
@@ -116,7 +118,8 @@
           path: "{{ lxc_gitlab_mirror_group_path }}"
           visibility: private
           description: "Read-only mirrors, written by gitlab-mirror-sync. Nothing here is pushed back upstream."
-        status_code: [201]
+        status_code:
+          - 201
       when: __lxc_gitlab_mirror_group_lookup.status == 404
       register: __lxc_gitlab_mirror_group_created
       changed_when: true
@@ -136,7 +139,9 @@
         body:
           user_id: "{{ __lxc_gitlab_mirror_bot_id | int }}"
           access_level: 50
-        status_code: [201, 409]
+        status_code:
+          - 201
+          - 409
       register: __lxc_gitlab_mirror_member
       changed_when: __lxc_gitlab_mirror_member.status == 201
       no_log: true
@@ -157,7 +162,10 @@
         headers:
           PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_bot_token.content | b64decode | trim }}"
         ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
-        status_code: [200, 401, 403]
+        status_code:
+          - 200
+          - 401
+          - 403
       register: __lxc_gitlab_mirror_bot_token_self
       when: __lxc_gitlab_mirror_bot_token_file.stat.exists
       no_log: true
@@ -170,9 +178,13 @@
         body_format: json
         body:
           name: gitlab-mirror-sync
-          scopes: [api, read_repository, write_repository]
+          scopes:
+            - api
+            - read_repository
+            - write_repository
           expires_at: "{{ '%Y-%m-%d' | strftime(now(utc=true).timestamp() + lxc_gitlab_mirror_bot_token_days | int * 86400) }}"
-        status_code: [201]
+        status_code:
+          - 201
       when: >-
         not __lxc_gitlab_mirror_bot_token_file.stat.exists
         or __lxc_gitlab_mirror_bot_token_self.status != 200
@@ -204,15 +216,9 @@
         method: DELETE
         headers: "{{ __lxc_gitlab_mirror_admin_headers | default({}) }}"
         ca_path: "{{ __lxc_gitlab_mirror_ca or omit }}"
-        status_code: [204, 401]
+        status_code:
+          - 204
+          - 401
       when: __lxc_gitlab_mirror_admin_headers is defined
       changed_when: false
       no_log: true
-    - name: "bot | Remove the bootstrap token and script"
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - "{{ lxc_gitlab_mirror_config_dir }}/bootstrap-token"
-        - "{{ lxc_gitlab_mirror_config_dir }}/bootstrap-token.rb"
-      changed_when: false

@@ -89,6 +89,16 @@
       create task's result and `pct config {{ lxc_guest_vmid }}`.
     quiet: true
   when: lxc_guest_features | length > 0
+- name: "postcheck | It carries every bind mount"
+  ansible.builtin.assert:
+    that: (__lxc_guest_post[item.key] | default('')) is search('^' ~ (item.value.source | regex_escape) ~ ',mp=' ~ (item.value.path | regex_escape) ~ '(,|$)')
+    fail_msg: >-
+      CT {{ lxc_guest_vmid }} has {{ item.key }}='{{ __lxc_guest_post[item.key] | default('') }}',
+      wanted {{ item.value.source }} at {{ item.value.path }}.
+    quiet: true
+  loop: "{{ lxc_guest_bind_mounts | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
 - name: "postcheck | It will come back after a node reboot"
   ansible.builtin.assert:
     that: (__lxc_guest_post['onboot'] | default(0) | int) == (lxc_guest_onboot | bool | ternary(1, 0))
