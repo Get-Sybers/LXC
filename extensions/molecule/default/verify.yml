@@ -4,6 +4,9 @@
   gather_facts: false
   become: true
   tasks:
+    - name: Read what the role enforces
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../roles/lxc_guest/vars/main.yml"
     - name: Stat sshd
       ansible.builtin.stat:
         path: /usr/sbin/sshd
@@ -13,17 +16,28 @@
         that: not __lxc_test_sshd.stat.exists
         fail_msg: "/usr/sbin/sshd still exists after the baseline"
         quiet: true
-    - name: Query dpkg for openssh-server
+    - name: Query dpkg for the SSH and mail servers
       ansible.builtin.command:
-        argv: [dpkg-query, --show, --showformat, "${db:Status-Status}", openssh-server]
+        argv:
+          - dpkg-query
+          - --show
+          - --showformat
+          - "${db:Status-Status}"
+          - "{{ item }}"
       register: __lxc_test_dpkg
       changed_when: false
       failed_when: false
-    - name: The package is purged, not merely removed
+      loop:
+        - openssh-server
+        - postfix
+    - name: The packages are purged, not merely removed
       ansible.builtin.assert:
-        that: (__lxc_test_dpkg.rc != 0) or ((__lxc_test_dpkg.stdout | trim) == 'not-installed')
-        fail_msg: "openssh-server is still known to dpkg as '{{ __lxc_test_dpkg.stdout | trim }}'"
+        that: (item.rc != 0) or ((item.stdout | trim) == 'not-installed')
+        fail_msg: "{{ item.item }} is still known to dpkg as '{{ item.stdout | trim }}'"
         quiet: true
+      loop: "{{ __lxc_test_dpkg.results }}"
+      loop_control:
+        label: "{{ item.item }}"
     - name: Read the baseline marker
       ansible.builtin.slurp:
         src: /etc/get-sybers-lxc-baseline
@@ -31,7 +45,7 @@
     - name: The marker records the baseline version and the role
       ansible.builtin.assert:
         that:
-          - "'baseline=2' in (__lxc_test_marker.content | b64decode)"
+          - ('baseline=' ~ lxc_guest_baseline_version) in (__lxc_test_marker.content | b64decode)
           - "'role=get_sybers.lxc.lxc_guest' in (__lxc_test_marker.content | b64decode)"
-        fail_msg: "the baseline marker does not carry baseline=2 / role=get_sybers.lxc.lxc_guest"
+        fail_msg: "the baseline marker does not carry baseline={{ lxc_guest_baseline_version }} / role=get_sybers.lxc.lxc_guest"
         quiet: true

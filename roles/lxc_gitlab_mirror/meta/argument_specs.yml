@@ -26,7 +26,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.3.0"
+        default: "0.3.1"
         description: >-
           This repository's release of the gitlab-mirror template (X.Y.Z): names the artifact and the tag; server refuses a guest
           baked at another.
@@ -175,7 +175,7 @@ argument_specs:
         description: "Play-inventory group the running CT is added to."
   bake:
     short_description: >-
-      Bake GitLab CE, gh, git-lfs and the sync service into a build rootfs (chroot-safe; no configuration, no start).
+      Bake GitLab CE, gh and the sync service into a build rootfs (chroot-safe; no configuration, no start).
     description:
       - >-
         Runs inside the build rootfs over community.general.chroot, from playbooks/bake-template.yml. Installs the tools from
@@ -241,7 +241,7 @@ argument_specs:
           - "perl"
           - "sqlite3"
         description: >-
-          Debian packages baked in beside GitLab: gh, git, git-lfs, python3, openssl and the key tools.
+          Debian packages baked in beside GitLab: gh, git, python3, openssl and the key tools.
       lxc_gitlab_mirror_stage_dir:
         type: "str"
         required: false
@@ -313,7 +313,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.3.0"
+        default: "0.3.1"
         description: "The template release the guest must carry."
       lxc_gitlab_mirror_gitlab_version:
         type: "str"
@@ -452,7 +452,8 @@ argument_specs:
         required: false
         default: "Sun *-*-* 03:00:00"
         description: >-
-          When the weekly run starts, as systemd's OnCalendar. It asks GitHub what is new and has GitLab fetch only that.
+          When the weekly run starts, as systemd's OnCalendar; in UTC unless a time zone is named at its end. It asks GitHub
+          what is new and has GitLab fetch only that.
       lxc_gitlab_mirror_requests_per_minute:
         type: "int"
         required: false
@@ -591,6 +592,20 @@ argument_specs:
         required: false
         default: true
         description: "Copy Git LFS objects."
+      lxc_gitlab_mirror_lfs_without_token:
+        type: "bool"
+        required: false
+        default: false
+        description: >-
+          Ask GitHub without the token for the LFS files it refuses the token: those of repositories the token's account does
+          not own. Nothing else is ever asked for without it.
+      lxc_gitlab_mirror_lfs_max_gb:
+        type: "float"
+        required: false
+        default: 10
+        description: >-
+          Leave out the LFS files of a repository when they are larger than this, unless the account owns it or it is on the
+          include list; 0 for no limit.
       lxc_gitlab_mirror_deps_dev_url:
         type: "str"
         required: false

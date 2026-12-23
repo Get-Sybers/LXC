@@ -40,8 +40,12 @@ lxc_gitlab_mirror_reference_depth: 1
 # when the values come from a vaulted file instead (inventory/secrets/README.md).
 lxc_gitlab_mirror_github_token_item: ""
 lxc_gitlab_mirror_root_password_item: ""
-# When the weekly run starts (systemd OnCalendar).
+# When the weekly run starts (systemd OnCalendar), in UTC unless a time zone is
+# named at its end, e.g. "Sun *-*-* 03:00:00 Europe/Oslo".
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"
+# GitHub refuses a fine-grained token the LFS files of repositories its account
+# does not own. true: those files, and nothing else, are asked for without it.
+lxc_gitlab_mirror_lfs_without_token: false
 # Overrides of the computed pool: host/owner/name, globs allowed.
 lxc_gitlab_mirror_include: []
 lxc_gitlab_mirror_exclude: []

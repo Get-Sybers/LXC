@@ -44,7 +44,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
-# gh and git-lfs are Go programs, whose resolver may read interfaces over netlink.
+# gh is a Go program, whose resolver may read interfaces over netlink.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes

@@ -135,6 +135,8 @@ DEFAULTS = {
     "galaxy_url": "https://galaxy.ansible.com",
     "deps_cache_days": 30,
     "lfs": True,
+    "lfs_without_token": False,
+    "lfs_max_gb": 10,
 }
 
 # --- Repository identity and the GitLab path (D6, M2) ----------------------------------------------
@@ -806,6 +808,7 @@ LATER_COLUMNS = (
     "pulled_push",  # the push the mirror has; when the two differ there is something to fetch
     "checked_at",   # when GitHub was last asked about it; empty: never
     "description",
+    "lfs_missing",  # why the mirror lacks LFS files of it: refused, too-large or failed; empty: it has them all
 )
 
 
@@ -825,6 +828,10 @@ class State:
             for column in LATER_COLUMNS:
                 if column not in known:
                     self.db.execute(f"ALTER TABLE repos ADD COLUMN {column} TEXT")
+            if "lfs_missing" not in known:
+                # An earlier release only said so in a warning.
+                self.db.execute("UPDATE repos SET lfs_missing = CASE WHEN last_error LIKE '%Forbidden%' THEN 'refused' ELSE 'failed' END "
+                                "WHERE last_ok IS NOT NULL AND last_error LIKE '%LFS%'")
 
     @contextlib.contextmanager
     def transaction(self):
@@ -1312,6 +1319,7 @@ class Result:
     scanned_commit: str | None = None
     stored_bytes: int = 0
     pulled_push: str | None = None
+    lfs_missing: str = ""
     warning: str = ""
 
 
@@ -1544,9 +1552,14 @@ class Engine:
             return not row["status"].startswith("skipped") or not self.fits(row["id"], int(row["upstream_kb"] or 0) * 1024, room)
         if row["fail_runs"] or not (github and row["pushed_at"]):
             return True    # it failed last time, or only a fetch tells whether it changed
-        # A push the mirror does not have, or names that were never looked up to the end: an index was down, or the
-        # repository has only now joined the seed.
-        return row["pushed_at"] != row["pulled_push"] or self.follows(row) and not row["scanned_commit"]
+        # A push the mirror does not have, LFS files it lacks, or names that were never looked up to the end: an index
+        # was down, or the repository has only now joined the seed.
+        return row["pushed_at"] != row["pulled_push"] or self.lfs_again(row) or self.follows(row) and not row["scanned_commit"]
+
+    def lfs_again(self, row) -> bool:
+        """Whether to ask again for the LFS files the mirror lacks. GitHub's refusal of the token stands until it is
+        allowed to be asked without."""
+        return bool(self.cfg["lfs"] and row["lfs_missing"] and (row["lfs_missing"] != "refused" or self.cfg["lfs_without_token"]))
 
     # One repository ---------------------------------------------------------------------------------
     def pace(self, host: str) -> Pace:
@@ -1599,9 +1612,12 @@ class Engine:
             project_id = self.ensure_project(path, rid, row["description"] or "")["id"]
             self.state.update(rid, gitlab_path=path, project_id=project_id)
         self.pace(host).turn()
-        answer = self.fetcher.ask("fetch", project_id=project_id, url=url, lfs=bool(self.cfg["lfs"]),
+        answer = self.fetcher.ask("fetch", project_id=project_id, url=url,
                                   default_branch=row["default_branch"] if host == "github.com" else None,
-                                  backup_skip_branches=self.cfg["backup_skip_branches"])
+                                  backup_skip_branches=self.cfg["backup_skip_branches"],
+                                  lfs=("all" if row["lfs_missing"] else "new") if self.cfg["lfs"] else None,
+                                  lfs_without_token=bool(self.cfg["lfs_without_token"]),
+                                  lfs_max_bytes=0 if row["tier"] == TIER_OWNED else int(float(self.cfg["lfs_max_gb"]) * 2 ** 30))
         if not answer.get("ok"):
             if answer.get("gone"):
                 # Someone deleted the project in GitLab: the next try makes it anew.
@@ -1609,7 +1625,7 @@ class Engine:
                 raise RuntimeError("its project was deleted in GitLab")
             return self.not_fetched(rid, row, answer.get("error") or "GitLab gave no reason")
         done = Result(rid, "current", pulled_push=row["pushed_at"], added=not row["last_ok"], changed=answer["moved"] > 0,
-                      stored_bytes=answer["bytes"], warning="; ".join(answer["warnings"]))
+                      stored_bytes=answer["bytes"], lfs_missing=answer["lfs"], warning="; ".join(answer["warnings"]))
         if answer["empty"]:
             done.warning = "the upstream repository is empty"
         self.names(done, row, path, url, answer["default_branch"], answer["commit"])
@@ -1855,7 +1871,7 @@ class Engine:
                 self.note(res.rid, what, res.error)
             return []
         self.state.update(res.rid, status="current", fail_runs=0, last_error=res.warning or None, last_ok=stamp, last_attempt=stamp,
-                          stored_bytes=res.stored_bytes, pulled_push=res.pulled_push)
+                          stored_bytes=res.stored_bytes, pulled_push=res.pulled_push, lfs_missing=res.lfs_missing or None)
         if res.warning and res.warning != row["last_error"]:
             self.warnings.append(f"{res.rid}: {res.warning}")
         if res.added or res.changed:
@@ -1950,6 +1966,7 @@ class Engine:
             "", "## Storage", "",
             f"- Stored: {human(after)} (this run: {human(after - before)})",
             f"- Budget: {budget_text(self.cfg)}; disk free: {human(disk.free)} of {human(disk.total)}",
+            *self.lfs_lines(),
             "", "| Tier | Repositories | Stored |", "| --- | --- | --- |",
             *[f"| {TIER_NAMES.get(r['tier'], r['tier'])} | {r['n']} | {human(r['bytes'])} |" for r in tiers],
             "", "## Repositories by status", "", "| Status | Count |", "| --- | --- |",
@@ -1975,6 +1992,14 @@ class Engine:
             self.publish(started, text, ok, error, expiring)
         except (RunError, RuntimeError, OSError, KeyError, TypeError) as err:
             log(f"report: could not publish to GitLab: {err}")
+
+    def lfs_lines(self) -> list[str]:
+        """What the mirror lacks of LFS files, and what would bring them in."""
+        said = {"refused": "GitHub refuses the token their LFS files (lxc_gitlab_mirror_lfs_without_token)",
+                "too-large": f"their LFS files are over {self.cfg['lfs_max_gb']} GB (lxc_gitlab_mirror_lfs_max_gb)",
+                "failed": "fetching their LFS files went wrong; the next run tries again"}
+        return [f"- Without their LFS files: {r['n']} repositories, {said[r['lfs_missing']]}" for r in self.state.q(
+            "SELECT lfs_missing, COUNT(*) AS n FROM repos WHERE lfs_missing <> '' GROUP BY lfs_missing ORDER BY lfs_missing")]
 
     def expiry_warning(self) -> str:
         if not self.gh.token_expiry:
@@ -2322,6 +2347,8 @@ class _FakeFetch:
         self.env = env
         self.fetched: list[str] = []
         self.refuse: dict[str, list[str]] = {}
+        self.lfs: dict[str, str] = {}
+        self.lfs_asked: dict[str, str] = {}
 
     def ask(self, what: str, **details) -> dict:
         if what == "check":
@@ -2331,6 +2358,7 @@ class _FakeFetch:
         path = next(path for path, number in self.gitlab.projects.items() if number == details["project_id"])
         rid = path.removeprefix("mirror/")
         self.fetched.append(rid)
+        self.lfs_asked[rid] = details["lfs"]
         if self.refuse.get(rid):
             return {"ok": False, "error": self.refuse[rid].pop(0)}
         git_dir = self.gitlab.root / f"{path}.git"
@@ -2346,7 +2374,7 @@ class _FakeFetch:
         after = heads()
         tip = subprocess.run(["git", "rev-parse", "main"], cwd=git_dir, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
         return {"ok": True, "moved": int(before != after), "kept": 0, "empty": not after, "default_branch": "main", "commit": tip,
-                "bytes": 1000, "warnings": []}
+                "bytes": 1000, "lfs": self.lfs.get(rid, ""), "warnings": []}
 
 
 def engine_rehearsal(check) -> None:
@@ -2484,6 +2512,21 @@ def engine_rehearsal(check) -> None:
             check("one that is too large is skipped", eng.state.repo("github.com/acme/big")["status"], "skipped-size")
             run(concurrency=4)
             check("a skipped one comes in once it fits", fetched(), ["github.com/acme/big"])
+
+            commit("fan/tool", {"NEWS": "4.0\n"})
+            fetch.lfs["github.com/fan/tool"] = "refused"
+            run()
+            eng = run()
+            check("LFS files GitHub refuses the token are not asked for week after week", (fetched(), eng.lfs_lines()[0].split(", ")[0]),
+                  ([], "- Without their LFS files: 1 repositories"))
+            fetch.lfs["github.com/fan/tool"] = "failed"
+            run(lfs_without_token=True)
+            check("they are once that is allowed, all of them", (fetched(), fetch.lfs_asked["github.com/fan/tool"]), (["github.com/fan/tool"], "all"))
+            del fetch.lfs["github.com/fan/tool"]
+            run()
+            check("what went wrong with LFS files is made up for by the next run", fetched(), ["github.com/fan/tool"])
+            eng = run()
+            check("and then it is over", (fetched(), eng.lfs_lines()), ([], []))
 
             eng.state.x("UPDATE repos SET last_ok = NULL WHERE id = 'github.com/friend/repo'")
             run()

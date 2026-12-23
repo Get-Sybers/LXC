@@ -1,0 +1,6 @@
+---
+changed:
+  - >-
+    ``lxc_guest`` — ``baseline`` purges ``postfix`` as it does ``exim4``:
+    Proxmox's Debian system templates come with it, and it was left running in
+    every guest, on the loopback only (baseline version 3).

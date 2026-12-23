@@ -16,7 +16,7 @@ lxc_guest_unprivileged: true
 # BC:24:11 space Proxmox draws random MACs from. The rest is the CT id.
 lxc_guest_mac_prefix: "02:4C:58"
 # Bumped when the baseline changes what it enforces; the marker records it.
-lxc_guest_baseline_version: 2
+lxc_guest_baseline_version: 3
 # The guest is reached only through `pct exec` from the node: no SSH daemon.
 lxc_guest_baseline_purge_packages:
   - openssh-server
@@ -38,8 +38,10 @@ lxc_guest_baseline_purge_packages:
   - avahi-daemon
   - rpcbind
   - nfs-common
+  # A mail server: Debian's own choice, and the one Proxmox's Debian templates come with.
   - exim4-base
   - exim4-daemon-light
+  - postfix
 # A container runtime inside the guest would need nesting and a wider syscall
 # surface; the premise runs services natively under systemd instead. Presence
 # is refused, not removed — it means someone put it there on purpose.

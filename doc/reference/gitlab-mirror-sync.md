@@ -107,8 +107,12 @@ name, beside one line per host for all the rest (M5).
   that dependency bots rewrite all the time (`backup_skip_branches`) keep no old tips.
 - **Either object format.** A repository in git's newer SHA-256 format is mirrored in it. (GitLab still calls its support for that format an
   experiment: browsing one may have rough edges, cloning it does not.)
-- **Git LFS objects** of a repository whose `.gitattributes` uses LFS are fetched too. Objects upstream has lost are a warning in the report,
-  and the history is mirrored without them.
+- **Git LFS objects** of a repository whose `.gitattributes` uses LFS are fetched too. The history is mirrored whether or not they can be had.
+  What the mirror lacks of them is in the report, and is asked for again by the next run, with one exception: GitHub refuses a fine-grained
+  token the LFS files of every repository its account does not own, public or not. They stay out, and are counted in the report, unless
+  `lfs_without_token` allows those files, and nothing else, to be asked for without the token. The files of one repository are left out when
+  they are over `lfs_max_gb` (10), unless the account owns it or it is on the include list: GitHub does not count them in the size it
+  reports.
 - **Release files** are copied, as GitLab generic packages (`release/<tag>/<file>`), for repositories on `release_include` only. Wikis, issues
   and pull requests are not copied (M7). GitHub Actions workflows are part of the history and are mirrored with it; GitLab runs nothing.
 
@@ -117,7 +121,7 @@ name, beside one line per host for all the rest (M5).
 The mirror is in no hurry, and the account it reads GitHub with has other uses:
 
 - GitHub is always asked with the token, for public repositories too. An organisation that refuses the token has its repositories reported, not
-  fetched anonymously.
+  fetched anonymously. (`lfs_without_token`, off by default, is the one exception: LFS files, above.)
 - `requests_per_minute` (20) to any one host for git, one request a second at most to GitHub's API.
 - `concurrency` (2) repositories at once; of those over `large_repo_gb` (2), one.
 - 1000 of the token's 5000 API requests an hour are left alone. Below that, everything waits until the hour is over; a `Retry-After` is honoured.

@@ -28,11 +28,13 @@ end
 # --- What Rails adds to Ruby, as far as the program uses it
 class Integer
   def megabyte = self * 1024 * 1024
+  def gigabyte = megabyte * 1024
 end
 
 class String
   def last(length) = self[-length, length] || self
   def safe_constantize = Object.const_get(self)
+  def present? = !empty?
 end
 
 class Hash
@@ -171,6 +173,12 @@ class Project
   def touch(*) = SEEN << :touch
 end
 
+class LfsObject
+  def self.joins(_table) = self
+  def self.where(_conditions) = self
+  def self.sum(_column) = 7
+end
+
 class ProjectCacheWorker
   def self.perform_async(*) = SEEN << :statistics
 end
@@ -189,8 +197,20 @@ end
 module Projects
   module LfsPointers
     class LfsObjectDownloadListService
+      LfsObjectDownloadListError = Class.new(StandardError)
+
       def initialize(_project, _user, params) = LFS.replace(params)
-      def each_list_item = %w[there lost].each { |object| yield object }
+
+      def each_list_item(&block)
+        LFS_HEADERS << LFS[:http_authorization_header]
+        raise LfsObjectDownloadListError, "The LFS objects download list couldn't be imported. Error: Forbidden" if LFS_REFUSES.include?(LFS_HEADERS.last)
+
+        LFS_OBJECTS.each(&block)
+      end
+    end
+
+    class LfsListService < LfsObjectDownloadListService
+      def execute = { 'a' => 3, 'b' => 4 }
     end
 
     class LfsDownloadService
@@ -204,6 +224,9 @@ TOKEN = 'github_pat_rehearsal'
 SEEN = []
 HEADERS = []
 LFS = {}
+LFS_OBJECTS = %w[there lost]
+LFS_HEADERS = []
+LFS_REFUSES = []
 UPSTREAMS = {}
 load ARGV.fetch(0)
 
@@ -238,7 +261,7 @@ def ask(**request)
   JSON.parse(JSON.generate(MIRROR.answer(JSON.generate(request))))
 end
 
-def fetch(**more) = ask(do: 'fetch', project_id: 1, url: URL, default_branch: 'main', lfs: true, backup_skip_branches: ['bot/*'], **more)
+def fetch(**more) = ask(do: 'fetch', project_id: 1, url: URL, default_branch: 'main', lfs: 'new', backup_skip_branches: ['bot/*'], **more)
 def refs(prefix = 'refs') = git(APP.repository.raw_repository.dir, 'for-each-ref', '--format=%(refname)', prefix).split
 def at(ref) = git(APP.repository.raw_repository.dir, 'rev-parse', ref).strip
 
@@ -286,7 +309,24 @@ check('nothing is left of the look at upstream\'s names', refs('refs/mirror-upst
 tip = commit(SOURCE, "*.bin filter=lfs\n", '.gitattributes')
 answer = fetch
 check('LFS objects are fetched with the token; a lost one is a warning, without the token in it',
-  [answer['ok'], answer['warnings'], LFS[:updated_revisions], LFS[:http_authorization_header]], [true, ['LFS file lost: [token]'], [tip], HEADERS.last])
+  [answer['ok'], answer['lfs'], answer['warnings'], LFS[:updated_revisions], LFS[:http_authorization_header]],
+  [true, 'failed', ['LFS file lost: [token]'], [tip], HEADERS.last])
+LFS_OBJECTS.delete('lost')
+check('nothing new: LFS is left alone', [fetch['lfs'], LFS_HEADERS.size], ['', 1])
+check('what was missed is asked for whole', [fetch(lfs: 'all')['lfs'], LFS[:updated_revisions], LFS_HEADERS.size], ['', nil, 2])
+check('LFS files take up room too', fetch['bytes'], (1.5 * 1.megabyte).to_i + 7)
+answer = fetch(lfs: 'all', lfs_max_bytes: 6)
+check('too much LFS is left where it is', [answer['ok'], answer['lfs'], LFS_HEADERS.size], [true, 'too-large', 2])
+check('as much as may be is fetched', fetch(lfs: 'all', lfs_max_bytes: 7)['lfs'], '')
+
+LFS_HEADERS.clear
+LFS_REFUSES << HEADERS.last
+answer = fetch(lfs: 'all')
+check('LFS files that GitHub refuses the token: the history is there, and nobody asks without it',
+  [answer['ok'], answer['lfs'], LFS_HEADERS], [true, 'refused', [HEADERS.last]])
+check('they are asked for without it once that is allowed', [fetch(lfs: 'all', lfs_without_token: true)['lfs'], LFS_HEADERS.last(2)], ['', [HEADERS.last, nil]])
+LFS_REFUSES << nil
+check('and are refused all the same when they are not public', fetch(lfs: 'all', lfs_without_token: true)['lfs'], 'refused')
 
 git(SOURCE, 'branch', '-m', 'main', 'trunk')
 answer = fetch(default_branch: 'trunk')

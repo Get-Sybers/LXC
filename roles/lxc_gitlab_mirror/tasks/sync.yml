@@ -13,6 +13,25 @@
       lxc_gitlab_mirror_sync_action must be run, dry-run or repo, and repo needs
       lxc_gitlab_mirror_sync_repo=host/owner/name (e.g. github.com/owner/name).
     quiet: true
+- name: "sync | Look for a run that is going on"
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - list-units
+      - --state=activating
+      - --plain
+      - --no-legend
+      - gitlab-mirror-sync@*.service
+  register: __lxc_gitlab_mirror_going
+  changed_when: false
+  check_mode: false
+- name: "sync | One at a time: a second one would end at once, with nothing done"
+  ansible.builtin.assert:
+    that: lxc_gitlab_mirror_sync_action == 'dry-run' or __lxc_gitlab_mirror_going.stdout | trim | length == 0
+    fail_msg: >-
+      A run is going on: {{ __lxc_gitlab_mirror_going.stdout_lines | default([]) | map('split') | map('first') | join(', ') }}. The first
+      one takes days. A repository on lxc_gitlab_mirror_include, or one you star, comes in with the next weekly run.
+    quiet: true
 - name: "sync | Name the unit instance"
   ansible.builtin.command:
     argv:

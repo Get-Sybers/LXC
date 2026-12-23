@@ -19,6 +19,13 @@ added:
     ``gitlab-ce``'s ``openssh-server`` dependency is met by a local empty
     package, so the guest still carries no SSH daemon.
   - >-
+    ``lxc_gitlab_mirror`` — Git LFS files the mirror lacks are counted in the
+    report and asked for again by the next run. GitHub refuses a fine-grained
+    token the LFS files of repositories its account does not own:
+    ``lxc_gitlab_mirror_lfs_without_token`` (off by default) has those files,
+    and nothing else, asked for without it, and
+    ``lxc_gitlab_mirror_lfs_max_gb`` leaves out what is very large.
+  - >-
     ``lxc_gitlab_mirror`` — the GitHub token and GitLab's administrator password
     stay in 1Password: the ``secrets`` entry point reads them through the Connect
     server when the deploy play runs, and only the access to that server is in a

@@ -11,7 +11,7 @@ lxc_gitlab_mirror_hostname: gitlab-mirror
 # gitlab-mirror/template.yml sets the same X.Y.Z for the bake): it names the
 # artifact, the release tag and the template marker, and server refuses a
 # guest baked at another. Raised with every change to the image.
-lxc_gitlab_mirror_template_version: "0.3.0"
+lxc_gitlab_mirror_template_version: "0.3.1"
 lxc_gitlab_mirror_template_name: "gitlab-mirror"
 lxc_gitlab_mirror_template_file: >-
   debian-13-gitlab-mirror_{{ lxc_gitlab_mirror_template_version }}_{{ lxc_gitlab_mirror_arch }}.tar.zst
@@ -206,7 +206,8 @@ lxc_gitlab_mirror_bot_token_days: 364
 lxc_gitlab_mirror_bot_token_renew_days: 30
 
 # --- The sync service (W1-W4, ST1-ST6, R1-R5) -------------------------------------
-# When the weekly run starts (systemd OnCalendar). It asks GitHub what is new, and
+# When the weekly run starts (systemd OnCalendar), in the container's time, which is
+# UTC; for another, name the zone: "Sun *-*-* 03:00:00 Europe/Oslo". It asks GitHub what is new, and
 # has GitLab fetch that and nothing else. The first run takes days, and the timer
 # does not start a second one meanwhile. A run missed while the host was off starts
 # at the next boot (Persistent=true).
@@ -268,7 +269,16 @@ lxc_gitlab_mirror_attempts: 3
 lxc_gitlab_mirror_notify_failure_ratio: 0.05
 lxc_gitlab_mirror_notify_webhook: ""
 lxc_gitlab_mirror_token_warn_days: 14
+# Git LFS files are fetched with the history. GitHub refuses a fine-grained token the
+# LFS files of repositories its account does not own, public ones too: true has those
+# files, and nothing else, asked for without the token. false leaves them out; the
+# report says how many repositories that concerns, and true brings them in later.
 lxc_gitlab_mirror_lfs: true
+lxc_gitlab_mirror_lfs_without_token: false
+# The LFS files of one repository are left out when they are larger than this, unless
+# the account owns it or it is on the include list: GitHub says how large a repository
+# is, but not its LFS files. 0: no limit.
+lxc_gitlab_mirror_lfs_max_gb: 10
 lxc_gitlab_mirror_deps_dev_url: https://api.deps.dev/v3
 lxc_gitlab_mirror_galaxy_url: https://galaxy.ansible.com
 lxc_gitlab_mirror_deps_cache_days: 30
