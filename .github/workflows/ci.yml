@@ -130,7 +130,10 @@ jobs:
           path: .ansible/collections
           key: galaxy-${{ runner.os }}-${{ hashFiles('requirements.yml') }}
       - name: Install pinned collections (requirements.yml)
-        run: ansible-galaxy collection install -r requirements.yml
+        # --no-cache: ansible-galaxy asks a busy Galaxy (429, 502, 520) again, but
+        # with its response cache on it finds the empty entry its first try left
+        # behind, and fails with "Missing expected 'results' in ansible-galaxy cache".
+        run: ansible-galaxy collection install --no-cache -r requirements.yml
       - name: ansible-lint --profile production
         run: ansible-lint --profile production
       - name: Pin discipline (§2/§13)
@@ -152,7 +155,7 @@ jobs:
             .tox
           key: sanity-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ env.ANSIBLE_CORE_PIN }}-${{ hashFiles('test-requirements.txt', 'tox-ansible.ini') }}
       - name: Sanity (ansible-test via tox-ansible)
-        run: tox --ansible -e sanity-py3.13-2.21 --conf tox-ansible.ini
+        run: make sanity
       - name: Changelog lint
         run: antsibull-changelog lint
       - name: Build artifact
@@ -189,7 +192,10 @@ jobs:
           path: .ansible/collections
           key: galaxy-${{ runner.os }}-${{ hashFiles('requirements.yml') }}
       - name: Install pinned collections (requirements.yml)
-        run: ansible-galaxy collection install -r requirements.yml
+        # --no-cache: ansible-galaxy asks a busy Galaxy (429, 502, 520) again, but
+        # with its response cache on it finds the empty entry its first try left
+        # behind, and fails with "Missing expected 'results' in ansible-galaxy cache".
+        run: ansible-galaxy collection install --no-cache -r requirements.yml
       - name: Molecule (converge, idempotence, verify, negative)
         env:
           LANE: ${{ join(matrix.lane, ' ') }}

@@ -74,7 +74,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q zstd
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet "ansible-core==$ANSIBLE_CORE_PIN"
-          build/venv/bin/ansible-galaxy collection install -r requirements.yml -p build/collections
+          build/venv/bin/ansible-galaxy collection install --no-cache -r requirements.yml -p build/collections
           mkdir -p build/collections/ansible_collections/get_sybers
           ln -s "$PWD" build/collections/ansible_collections/get_sybers/lxc
       - name: Restore the NuGet and npm caches for ${{ inputs.template }}

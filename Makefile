@@ -15,7 +15,7 @@ config: ## copy the configuration template into place (never overwrites)
 .PHONY: deps
 deps:
 	python3 -m pip install --quiet -r test-requirements.txt
-	ansible-galaxy collection install -r requirements.yml
+	ansible-galaxy collection install --no-cache -r requirements.yml
 .PHONY: lint
 lint:
 	prek run --all-files --show-diff-on-failure
@@ -26,7 +26,15 @@ pins:
 boundary:
 	python3 scripts/check_lxc_boundary.py
 .PHONY: sanity
-sanity:
+# The sanity env installs this collection's dependencies for itself. It would ask Galaxy for them although the pinned
+# ones are here, because tox-ansible points it away from them, and one busy answer from Galaxy fails the run. Given the
+# pinned ones first, it has nothing to ask for.
+sanity: ## ansible-test sanity with the pinned collections (make deps installs them)
+	test -d .ansible/collections/ansible_collections
+	tox --ansible -e $(SANITY_ENV) --conf tox-ansible.ini --notest
+	for site in .tox/$(SANITY_ENV)/lib/python3*/site-packages; do \
+	rm -rf "$$site/ansible_collections" && cp -r .ansible/collections/ansible_collections "$$site/"; \
+	done
 	tox --ansible -e $(SANITY_ENV) --conf tox-ansible.ini
 .PHONY: molecule
 molecule:
