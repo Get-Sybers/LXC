@@ -1,0 +1,6 @@
+---
+trivial:
+  - >-
+    A template build no longer fails when ``download.proxmox.com`` does not answer
+    the first time: the download of the base template is given a minute and tried
+    again five times, half a minute apart.
