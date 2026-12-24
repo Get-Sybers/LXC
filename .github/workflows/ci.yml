@@ -125,7 +125,7 @@ jobs:
   ansible:
     needs: plan
     # Runs unless the plan said in so many words that the change is documentation only.
-    if: needs.plan.outputs.heavy != 'false'
+    if: false # PROOF RUN: the plan asks for this job and it is skipped
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -269,7 +269,8 @@ jobs:
           sudo env "ANSIBLE_COLLECTIONS_PATH=$PWD/build/collections" \
             build/venv/bin/ansible-playbook playbooks/bake-template.yml \
             -e "lxc_template_dir=$PWD/templates/$TEMPLATE" -e "lxc_template_workdir=$PWD/build/$TEMPLATE" \
-            -e "lxc_template_depcache_dir=$PWD/build/$TEMPLATE/depcache"
+            -e "lxc_template_depcache_dir=$PWD/build/$TEMPLATE/depcache" \
+            -e "lxc_template_base_checksum=proof-run-not-a-checksum"
           sudo chown -R "$(id -u):$(id -g)" "build/$TEMPLATE"
           cat build/"$TEMPLATE"/*.sha256
   tested:
