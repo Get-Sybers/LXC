@@ -1970,7 +1970,7 @@ class Engine:
                     self.disk_check()
                     fetching[pool.submit(self.mirror_one, chosen[0])] = chosen
                 if (asking is None or asking.done()) and self.worth_asking(web, queue, len(fetching) < workers):
-                    ids = [web.pop()[1] for _ in range(min(len(web), GitHub.NEW))]
+                    ids = [web.pop()[1] for _name in range(min(len(web), GitHub.NEW))]
                     asking = pool.submit(self.gh.lookup, ids, self.ASK_NEW)
                     aside[asking] = functools.partial(enter, ids)
                 if not fetching and not aside:
@@ -2418,8 +2418,8 @@ def self_test() -> int:
         "https://github.com/O/R.git", "https://github.com/o/r.git.", "https://github.com/o/r.git.git", "https://github.com/o/r.wiki.git",
         "https://www.github.com/o/r/", "ssh://git@ssh.github.com:443/o/r.git")], ["github.com/o/r"] * 6)
     check("the end of an HTML comment", find_urls("<!-- https://github.com/o/r--><!--https://github.com/a/b--c-->"), {"github.com/o/r", "github.com/a/b--c"})
-    check("other hosts of a forge", [parse_url(url, git_context=True) for url in (
-        "https://bitbucket.com/o/r", "https://gopkg.in/o/r.v2", "git://git.code.sf.net/p/project/code")],
+    urls = ("https://bitbucket.com/o/r", "https://gopkg.in/o/r.v2", "git://git.code.sf.net/p/project/code")
+    check("other hosts of a forge", [parse_url(url, git_context=True) for url in urls],
           ["bitbucket.org/o/r", "github.com/o/r", "sourceforge.net/project/code"])
     check("a forge's pages", find_urls("https://gitlab.com/-/snippets/1 https://gitlab.com/api/v4/projects https://gitlab.com/users/sign_in "
                                        "https://bitbucket.org/api/1.0 https://sourceforge.net/p/project/tickets/1/ https://github.com/gist/1"), set())
@@ -2861,8 +2861,8 @@ def web_rehearsal(check, hub: _FakeGitHub, fetch: _FakeFetch, commit: Callable, 
     commit("me/app", {"README.md": "Patched: https://github.com/acme/patched\n"})
     hub.lists["users/friend/repos"] += ["friend/tool", "friend/again"]
     eng = run()
-    check("a fork that is in the pool comes in, and brings neither its original nor another fork", (
-        sorted(fetched()), [eng.state.repo(f"github.com/{name}") for name in ("origin/tool", "origin/base", "other/tool")]),
+    others = [eng.state.repo(f"github.com/{name}") for name in ("origin/tool", "origin/base", "other/tool")]
+    check("a fork that is in the pool comes in, and brings neither its original nor another fork", (sorted(fetched()), others),
           (["github.com/acme/patched", "github.com/friend/again", "github.com/friend/tool", "github.com/me/app"], [None] * 3))
     hub.lists["user/starred"].append("origin/tool")
     eng = run()
@@ -2897,10 +2897,10 @@ def web_rehearsal(check, hub: _FakeGitHub, fetch: _FakeFetch, commit: Callable, 
     eng.state.x("INSERT INTO unresolved (src, ref) VALUES ('github.com/me/app', 'go:golang.org/x/text'), ('github.com/me/app', 'pypi:nowhere')")
     eng.state.set_fact("names", "")
     eng = run()
-    check("after an upgrade: names are read anew", (
-        fetched(), eng.state.resolve_alias("github.com/acme/lib.git"), eng.state.resolve_alias("gopkg.in/acme/dep.v2"), eng.state.repo("gitlab.com/-/snippets"),
-        [r["ref"] for r in eng.state.q("SELECT ref FROM unresolved WHERE src = 'github.com/me/app'")], eng.state.fact("names")),
-          (["github.com/golang/text"], "github.com/acme/lib", "github.com/acme/dep", None, ["pypi:nowhere"], NAMES))
+    names = [eng.state.resolve_alias(rid) for rid in ("github.com/acme/lib.git", "gopkg.in/acme/dep.v2")]
+    nowhere = [r["ref"] for r in eng.state.q("SELECT ref FROM unresolved WHERE src = 'github.com/me/app'")]
+    check("after an upgrade: names are read anew", (fetched(), names, eng.state.repo("gitlab.com/-/snippets"), nowhere, eng.state.fact("names")),
+          (["github.com/golang/text"], ["github.com/acme/lib", "github.com/acme/dep"], None, ["pypi:nowhere"], NAMES))
 
 
 def index_checks(check) -> None:
