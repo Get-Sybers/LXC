@@ -3,14 +3,16 @@
 # (prek update -> .pre-commit-config.yaml) and the collection pins
 # (scripts/upgrade_pins.py -> requirements.yml), and report them in one issue,
 # opened and then updated in place, with the change as a diff. When every pin
-# is current the issue is closed.
+# is current the issue is closed. A hook release is taken once it is seven
+# days old, as the other updaters of this repository take theirs.
 #
 # It reports; it does not open the pull request. A pull request opened with a
 # workflow's own token starts no CI run, so it could never pass the checks
 # `main` requires, and one that does start CI needs a credential of its own (a
 # bot App or a personal token), which this repository does not hold. Raising
-# the pins is a pull request like any other: `prek update` and `make upgrade`
-# apply what the issue lists, and `make upgrade` runs the whole gate.
+# the pins is a pull request like any other: `prek update --cooldown-days 7`
+# and `make upgrade` apply what the issue lists, and `make upgrade` runs the
+# whole gate.
 #
 # A pull request that changes this workflow or scripts/upgrade_pins.py runs it
 # as the pull request has it: the same two commands, reporting nothing.
@@ -49,7 +51,7 @@ jobs:
       - name: The pin script's own cases hold
         run: python3 scripts/upgrade_pins.py --self-test
       - name: Update pre-commit hook revisions
-        run: prek update
+        run: prek update --cooldown-days 7
       - name: Raise the requirements.yml pins
         run: python3 scripts/upgrade_pins.py
       - name: Say which pins can be raised
@@ -63,12 +65,12 @@ jobs:
           echo "raise=true" >> "$GITHUB_OUTPUT"
           {
             cat <<'BODY'
-          These pins can be raised: the pre-commit hook revisions in `.pre-commit-config.yaml` (`prek update`) and the collection pins
-          in `requirements.yml` (`scripts/upgrade_pins.py`).
+          These pins can be raised: the pre-commit hook revisions in `.pre-commit-config.yaml` (`prek update --cooldown-days 7`) and
+          the collection pins in `requirements.yml` (`scripts/upgrade_pins.py`).
 
-          To raise them, run `prek update` and then `make upgrade` on a branch. Together they apply the change below, and
-          `make upgrade` runs the whole gate (`make conform`). Then open a pull request. This issue is rewritten every week and
-          closed once every pin is current.
+          To raise them, run `prek update --cooldown-days 7` and then `make upgrade` on a branch. Together they apply the change
+          below, and `make upgrade` runs the whole gate (`make conform`). Then open a pull request. This issue is rewritten every
+          week and closed once every pin is current.
 
           ```diff
           BODY

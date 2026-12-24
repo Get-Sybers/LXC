@@ -134,7 +134,7 @@ make upgrade     # raise every pin to its galaxy.yml ceiling, then re-run confor
 ```
 
 Every Monday the `Update pins` workflow reports the pins that can be raised, the pre-commit hook revisions and the collection pins, in one
-issue with the change as a diff. `prek update` and `make upgrade` on a branch apply it.
+issue with the change as a diff. `prek update --cooldown-days 7` and `make upgrade` on a branch apply it.
 
 ### Testing
 

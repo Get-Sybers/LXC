@@ -5,6 +5,7 @@ trivial:
     open a pull request, the repository holds none, and so every run failed at
     its first step. It now reports the pins that can be raised in one issue,
     with the change as a diff, and closes the issue when every pin is current;
-    ``prek update`` and ``make upgrade`` on a branch apply it. A pull request
+    ``prek update --cooldown-days 7`` and ``make upgrade`` on a branch apply
+    it, and a hook release is taken once it is seven days old. A pull request
     that changes the workflow or ``scripts/upgrade_pins.py`` runs both commands
     as the pull request has them.
