@@ -155,7 +155,8 @@ bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
 ansible-playbook playbooks/deploy-gitlab-mirror.yml --tags destroy -e lxc_guest_confirm_destroy=true -e lxc_gitlab_mirror_vmid=<id>
 ```
 
-`lxc_guest` refuses without the confirmation, refuses a CT without its marker, and refuses one whose hostname is not `gitlab-mirror`.
+`lxc_guest` refuses without the confirmation, refuses a CT without its marker, and refuses one whose hostname is not `gitlab-mirror`. It
+shuts the CT down before it destroys it, so GitLab closes its database, and stops it by force only when that takes longer than five minutes.
 **A data volume is destroyed with the CT**, and every mirrored repository goes with it. A data directory
 (`lxc_gitlab_mirror_data_host_dir`) stays, and the next deploy over it brings back the same GitLab: projects, administrator password,
 certificate and sync state. Deploy with the same GitLab version or the next one on its upgrade path.

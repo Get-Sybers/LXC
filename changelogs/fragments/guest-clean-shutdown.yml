@@ -1,0 +1,7 @@
+---
+fixed:
+  - >-
+    ``lxc_guest`` — ``remove`` shuts the container down before it destroys it,
+    and stops it by force only when it does not come to rest in time. It used
+    to cut the container off, with whatever database it keeps in a directory of
+    the node (``lxc_guest_bind_mounts``) still open.
