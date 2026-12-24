@@ -133,8 +133,11 @@ make conform     # the full local gate: lint, pins, boundary, sanity, molecule, 
 make upgrade     # raise every pin to its galaxy.yml ceiling, then re-run conform
 ```
 
-Every Monday the `Update pins` workflow reports the pins that can be raised, the pre-commit hook revisions and the collection pins, in one
-issue with the change as a diff. `prek update --cooldown-days 7` and `make upgrade` on a branch apply it.
+Every Monday the `Update pins` workflow raises the pins that can be raised, the pre-commit hook revisions and the collection pins, and
+opens one pull request with the raise, which the checks then judge like any other. It opens it as a GitHub App, because a pull request
+opened with a workflow's own token starts no CI run. The App is installed on the repository with read and write access to contents and
+pull requests; the workflow reads its client ID from the repository variable `BOT_APP_CLIENT_ID` and its private key from the secret
+`BOT_APP_PRIVATE_KEY`.
 
 ### Testing
 

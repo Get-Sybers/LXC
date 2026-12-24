@@ -1,21 +1,25 @@
 ---
-# Weekly: find the pins that can be raised, the pre-commit hook revisions
-# (prek update -> .pre-commit-config.yaml) and the collection pins
-# (scripts/upgrade_pins.py -> requirements.yml), and report them in one issue,
-# opened and then updated in place, with the change as a diff. When every pin
-# is current the issue is closed. A hook release is taken once it is seven
-# days old, as the other updaters of this repository take theirs.
+# Weekly: raise the pre-commit hook revisions (prek update ->
+# .pre-commit-config.yaml) and the collection pins (scripts/upgrade_pins.py ->
+# requirements.yml), then open one pull request with the raise, or refresh the
+# one that is open. A hook release is taken once it is seven days old, as the
+# other updaters of this repository take theirs.
 #
-# It reports; it does not open the pull request. A pull request opened with a
-# workflow's own token starts no CI run, so it could never pass the checks
-# `main` requires, and one that does start CI needs a credential of its own (a
-# bot App or a personal token), which this repository does not hold. Raising
-# the pins is a pull request like any other: `prek update --cooldown-days 7`
-# and `make upgrade` apply what the issue lists, and `make upgrade` runs the
-# whole gate.
+# The pull request is opened as a GitHub App, not with the workflow's own
+# token: a pull request opened with that token starts no CI run, so it could
+# never pass the checks `main` requires. The App is installed on this
+# repository with read and write access to contents and pull requests, and
+# nothing else. The workflow reads its client ID from the repository variable
+# BOT_APP_CLIENT_ID and its private key from the secret BOT_APP_PRIVATE_KEY.
+#
+# The commit is made through the API with no author of its own, so GitHub
+# signs it as the App. The branch automation/update-pins is rebuilt on the
+# default branch on every run that finds something to raise: one commit, the
+# whole raise.
 #
 # A pull request that changes this workflow or scripts/upgrade_pins.py runs it
-# as the pull request has it: the same two commands, reporting nothing.
+# as the pull request has it: the same two commands, and it stops before the
+# App's token is asked for.
 name: Update pins
 on:
   schedule:
@@ -34,7 +38,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      issues: write # the report issue: opened, updated in place, closed
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,46 +67,76 @@ jobs:
           fi
           echo "raise=true" >> "$GITHUB_OUTPUT"
           {
-            cat <<'BODY'
-          These pins can be raised: the pre-commit hook revisions in `.pre-commit-config.yaml` (`prek update --cooldown-days 7`) and
-          the collection pins in `requirements.yml` (`scripts/upgrade_pins.py`).
-
-          To raise them, run `prek update --cooldown-days 7` and then `make upgrade` on a branch. Together they apply the change
-          below, and `make upgrade` runs the whole gate (`make conform`). Then open a pull request. This issue is rewritten every
-          week and closed once every pin is current.
-
-          ```diff
-          BODY
+            echo '```diff'
             git diff -- .pre-commit-config.yaml requirements.yml
             echo '```'
-          } > "$RUNNER_TEMP/pins.md"
-          cat "$RUNNER_TEMP/pins.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: Open or update the report issue
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Ask for the App's token
+        id: token
         if: github.event_name != 'pull_request' && steps.pins.outputs.raise == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Commit the raise to its branch
+        id: commit
+        if: steps.token.outcome == 'success'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          LABEL: pins
-          TITLE: Pins can be raised
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: automation/update-pins
+          TITLE: "build(deps): raise pinned linters and collection versions"
+        # One commit on top of the default branch as it is now, made of the two
+        # files as the commands above left them. The branch is moved to it in
+        # one step, so an open pull request is refreshed and never emptied.
         run: |
-          gh label create "$LABEL" --force --color 0E8A16 \
-            --description "Automated report of pins that can be raised" >/dev/null 2>&1 || true
-          number="$(gh issue list --state open --label "$LABEL" --limit 1 \
-            --json number --jq '.[0].number // empty')"
-          if [ -n "$number" ]; then
-            gh issue edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/pins.md"
+          base="$(gh api "repos/$GH_REPO/git/ref/heads/$BASE" --jq .object.sha)"
+          base_tree="$(gh api "repos/$GH_REPO/git/commits/$base" --jq .tree.sha)"
+          tree="$(jq --null-input --arg base_tree "$base_tree" \
+            --rawfile hooks .pre-commit-config.yaml --rawfile pins requirements.yml '{
+              base_tree: $base_tree,
+              tree: [
+                {path: ".pre-commit-config.yaml", mode: "100644", type: "blob", content: $hooks},
+                {path: "requirements.yml", mode: "100644", type: "blob", content: $pins}
+              ]
+            }' | gh api --method POST "repos/$GH_REPO/git/trees" --input - --jq .sha)"
+          commit="$(jq --null-input --arg message "$TITLE" --arg tree "$tree" --arg parent "$base" \
+            '{message: $message, tree: $tree, parents: [$parent]}' \
+            | gh api --method POST "repos/$GH_REPO/git/commits" --input - --jq .sha)"
+          # Every commit on this repository is a signed one: the branch is moved
+          # only to a commit GitHub has signed.
+          signed="$(gh api "repos/$GH_REPO/git/commits/$commit" --jq .verification.verified)"
+          echo "commit ${commit:0:7} on ${base:0:7}, signed by GitHub: $signed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$signed" = true
+          if gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f "sha=$commit" -F force=true >/dev/null
           else
-            gh issue create --title "$TITLE" --label "$LABEL" --body-file "$RUNNER_TEMP/pins.md"
+            gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$commit" >/dev/null
           fi
-      - name: Close the report issue when every pin is current
-        if: github.event_name != 'pull_request' && steps.pins.outputs.raise == 'false'
+      - name: Open or refresh the pull request
+        if: steps.commit.outcome == 'success'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          LABEL: pins
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: automation/update-pins
+          TITLE: "build(deps): raise pinned linters and collection versions"
         run: |
-          number="$(gh issue list --state open --label "$LABEL" --limit 1 \
+          cat > "$RUNNER_TEMP/body.md" <<'BODY'
+          The weekly raise of pinned versions, made by the `Update pins` workflow:
+
+          - `prek update --cooldown-days 7`: the pre-commit hook revisions in `.pre-commit-config.yaml`
+          - `scripts/upgrade_pins.py`: the collection pins in `requirements.yml`
+
+          The checks on this pull request judge the raise. The branch is rebuilt on `main` every week while this stays open.
+          BODY
+          number="$(gh pr list --head "$BRANCH" --base "$BASE" --state open \
             --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
-            gh issue close "$number" --comment "Every pin is current."
+            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --head "$BRANCH" --base "$BASE" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
           fi
