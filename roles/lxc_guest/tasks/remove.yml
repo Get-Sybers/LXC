@@ -37,9 +37,19 @@
       destroying it would purge that guest's disk. Re-run with the inputs that
       actually describe this container.
     quiet: true
-- name: "remove | Stop the container"
+# Shut down, not cut off: what the guest keeps in a directory of the node
+# (lxc_guest_bind_mounts) outlives it, and a database there is to be closed
+# first. A guest that does not come to rest in time is stopped all the same.
+- name: "remove | Shut the container down"
   ansible.builtin.command:
-    argv: [pct, stop, "{{ lxc_guest_vmid }}"]
+    argv:
+      - pct
+      - shutdown
+      - "{{ lxc_guest_vmid }}"
+      - --timeout
+      - "{{ lxc_guest_create_timeout }}"
+      - --forceStop
+      - "1"
   register: __lxc_guest_rm_stop
   changed_when: __lxc_guest_rm_stop.rc == 0
   failed_when:

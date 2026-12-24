@@ -25,7 +25,7 @@ The one lifecycle every container in this collection goes through, and the singl
 | `connect` | node | no | asserts the CT is running, waits for its init and boot, `add_host`s it into `lxc_guest_group` over `proxmox_pct_remote` |
 | `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, bridge, the MAC, features, onboot |
 | `baseline` | **guest** | yes | purges `openssh-server` and any mail server, refuses an SSH daemon or container runtime, writes the baseline marker |
-| `remove` | node | **yes** | opt-in destroy: refuses without `lxc_guest_confirm_destroy`, refuses a CT without our marker or with another hostname |
+| `remove` | node | **yes** | opt-in destroy: refuses without `lxc_guest_confirm_destroy`, refuses a CT without our marker or with another hostname, shuts the CT down cleanly first |
 
 ## What preflight refuses
 
