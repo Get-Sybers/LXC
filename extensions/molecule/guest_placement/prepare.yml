@@ -24,6 +24,33 @@
       loop:
         - /srv/node
         - /etc/pve/lxc
+    - name: The policy directory of the guest's ifupdown2
+      ansible.builtin.file:
+        path: /etc/network/ifupdown2/policy.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+    - name: A pct that runs the guest's commands here, and an ifreload that says it ran
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "/usr/local/bin/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - name: pct
+          content: |
+            #!/bin/sh
+            [ "$1 $2 $3" = "exec 999 --" ] || exit 64
+            shift 3
+            exec "$@"
+        - name: ifreload
+          content: |
+            #!/bin/sh
+            echo "$@" >> /var/log/ifreload
+      loop_control:
+        label: "{{ item.name }}"
     - name: Two directories another guest's service user writes, one of them closed to others
       ansible.builtin.file:
         path: "{{ item.path }}"

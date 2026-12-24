@@ -50,6 +50,8 @@ lxc_guest_memory_mb: 512
 lxc_guest_swap_mb: 0
 # Full Proxmox net0 string. DHCP on the management bridge by default; for a
 # fixed address use e.g. "name=eth0,bridge=vmbr0,ip=192.0.2.150/24,gw=192.0.2.1".
+# On a network that carries less than 1500 bytes, a VXLAN zone say, name it here
+# and in net1 (mtu=1450): the guest is set to it, and checked.
 lxc_guest_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
 # The guest's MAC, which is what a DHCP server leases the address to. Empty:
 # derived from the CT id under lxc_guest_mac_prefix, so a recreated guest

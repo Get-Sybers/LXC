@@ -1,0 +1,51 @@
+---
+# Proxmox brings an interface up with the mtu= of its netN and tells the guest
+# nothing about it. ifupdown2, which Proxmox's Debian template sets its network
+# up with, then puts every interface it knows no size for back to 1500, at each
+# boot. On a network that carries less, a VXLAN zone say, the small packets
+# still arrive and the large ones are dropped without a word. So ifupdown2 is
+# told, in its own policy file, which Proxmox leaves alone.
+- name: "mtu | Look for ifupdown2 in the guest"
+  ansible.builtin.command:
+    argv: [pct, exec, "{{ lxc_guest_vmid }}", --, test, -d, "{{ lxc_guest_ifupdown2_policy | dirname }}"]
+  register: __lxc_guest_ifupdown2
+  changed_when: false
+  check_mode: false
+  failed_when: __lxc_guest_ifupdown2.rc not in [0, 1]
+- name: "mtu | Read what it has been told"
+  ansible.builtin.command:
+    argv: [pct, exec, "{{ lxc_guest_vmid }}", --, cat, "{{ lxc_guest_ifupdown2_policy }}"]
+  register: __lxc_guest_mtu_now
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: __lxc_guest_ifupdown2.rc == 0
+- name: "mtu | Tell it the size of each interface that names one"
+  vars:
+    __lxc_guest_mtu_policy: "{{ lookup('ansible.builtin.template', 'ifupdown2-policy.json.j2') }}"
+  ansible.builtin.command:
+    argv: [pct, exec, "{{ lxc_guest_vmid }}", --, sh, -c, 'umask 022 && cat > "$1"', sh, "{{ lxc_guest_ifupdown2_policy }}"]
+    stdin: "{{ __lxc_guest_mtu_policy }}"
+  register: __lxc_guest_mtu_told
+  changed_when: true
+  when:
+    - __lxc_guest_ifupdown2.rc == 0
+    - __lxc_guest_mtus | length > 0
+    - (__lxc_guest_mtu_now.stdout | trim) != (__lxc_guest_mtu_policy | trim)
+- name: "mtu | Take the policy away when no interface names a size any more"
+  ansible.builtin.command:
+    argv: [pct, exec, "{{ lxc_guest_vmid }}", --, rm, "{{ lxc_guest_ifupdown2_policy }}"]
+  register: __lxc_guest_mtu_untold
+  changed_when: true
+  when:
+    - __lxc_guest_ifupdown2.rc == 0
+    - __lxc_guest_mtus | length == 0
+    - __lxc_guest_mtu_now.rc == 0
+# It also fails over an interface that Proxmox took away and left in the guest's
+# /etc/network/interfaces. postcheck reads the sizes, which is what counts.
+- name: "mtu | Have it apply the change now"  # noqa: no-handler
+  ansible.builtin.command:
+    argv: [pct, exec, "{{ lxc_guest_vmid }}", --, ifreload, -a]
+  changed_when: true
+  failed_when: false
+  when: __lxc_guest_mtu_told is changed or __lxc_guest_mtu_untold is changed

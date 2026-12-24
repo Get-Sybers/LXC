@@ -21,9 +21,9 @@ The one lifecycle every container in this collection goes through, and the singl
 | `template` | node | yes | fetch the released template into the `local` cache by its pinned `sha256:` when it is not there; refuses a fetch without the pin |
 | `facts` | node | no | node name, `pct`, the template on its storage, the bridge, the CT id's status/config/ownership, the id elsewhere in the cluster |
 | `preflight` | node | no | every precondition below; refuses a privileged request outright |
-| `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), the stop signal its systemd shuts down on, `pct start`, then `connect` |
+| `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), the stop signal its systemd shuts down on, `pct start`, `connect`, then the [packet size](#packet-size) of its interfaces |
 | `connect` | node | no | asserts the CT is running, waits for its init and boot, `add_host`s it into `lxc_guest_group` over `proxmox_pct_remote` |
-| `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, both interfaces' bridge and MAC (and that there is no second one when none is asked for), features, every bind mount and whether it is read-only, onboot |
+| `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, both interfaces' bridge and MAC (and that there is no second one when none is asked for), the packet size where one is named, features, every bind mount and whether it is read-only, onboot |
 | `baseline` | **guest** | yes | purges `openssh-server` and any mail server, refuses an SSH daemon or container runtime, writes the baseline marker |
 | `remove` | node | **yes** | opt-in destroy: refuses without `lxc_guest_confirm_destroy`, refuses a CT without our marker or with another hostname, shuts the CT down cleanly first |
 
@@ -87,6 +87,16 @@ The guest does not route between the two: the baseline's firewall drops everythi
 
 Taking a part out of `net1`, its gateway for example, is not something `create` reconciles; `postcheck` stops at it and prints the
 `pct set` that does it.
+
+## Packet size
+
+A VXLAN zone carries 1450 bytes on a 1500-byte network, and its bridge drops larger packets without a word: connections open, and the first
+large answer hangs. Name the size in the interface (`mtu=1450` in `lxc_guest_net0` or `lxc_guest_net1`).
+
+Proxmox sets it from outside, but the ifupdown2 of its Debian template puts every interface back to 1500 at boot. `create` therefore writes the
+sizes to ifupdown2's policy in the guest (`/etc/network/ifupdown2/policy.d/lxc-guest.json`) and applies them, and `postcheck` reads them back from
+the guest. An interface without an `mtu=` stays at 1500, whatever its bridge carries. A guest that uses ifupdown instead keeps Proxmox's value and
+gets no file.
 
 ## Directories of the node
 

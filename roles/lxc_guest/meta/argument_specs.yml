@@ -80,7 +80,7 @@ argument_specs:
         description: >-
           Full Proxmox net0 spec. Computed default: DHCP on the collection variable lxc_bridge. Must carry
           bridge=<name>. A hwaddr= in it is kept; otherwise the guest gets the MAC lxc_guest_hwaddr names,
-          or one derived from its CT id.
+          or one derived from its CT id. The guest keeps an mtu= in it over its boots.
       lxc_guest_hwaddr:
         type: str
         required: false
@@ -95,7 +95,8 @@ argument_specs:
         description: >-
           Full Proxmox net1 spec, for a guest on two networks. Must carry bridge=<name> and a name= other than
           net0's; at most one of the two names a gateway. A hwaddr= in it is kept; otherwise the MAC is derived
-          from the CT id (02:4C:59:<id>). Empty: one interface, and a net1 the CT still has is removed.
+          from the CT id (02:4C:59:<id>). The guest keeps an mtu= in it over its boots. Empty: one interface, and a net1
+          the CT still has is removed.
       lxc_guest_nameserver:
         type: str
         required: false

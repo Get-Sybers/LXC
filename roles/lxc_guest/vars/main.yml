@@ -17,6 +17,11 @@ lxc_guest_unprivileged: true
 lxc_guest_mac_prefix: "02:4C:58"
 # The same for net1: one CT id, two interfaces, two addresses.
 lxc_guest_mac_prefix_net1: "02:4C:59"
+# Where the guest's ifupdown2 is told the MTU of its interfaces (tasks/mtu.yml).
+# It treats the interfaces under one name prefix, eth unless told otherwise, as
+# management ones, which take no size of their own; the policy names a prefix
+# no interface can have.
+lxc_guest_ifupdown2_policy: /etc/network/ifupdown2/policy.d/lxc-guest.json
 # Bumped when the baseline changes what it enforces; the marker records it.
 lxc_guest_baseline_version: 3
 # The guest is reached only through `pct exec` from the node: no SSH daemon.

@@ -87,6 +87,38 @@
       network nobody asked for. Check the create task's result.
     quiet: true
   when: __lxc_guest_net1 | length == 0
+# net1 is compared part by part above. In net0 this is the part that would stay
+# behind unseen: Proxmox's end at the old size, the guest's back at 1500.
+- name: "postcheck | No packet size is left in net0 that nobody asks for"
+  ansible.builtin.assert:
+    that: "'mtu=' in __lxc_guest_net0 or 'mtu=' not in (__lxc_guest_post['net0'] | default(''))"
+    fail_msg: >-
+      net0 is '{{ __lxc_guest_post['net0'] | default('') }}', wanted
+      '{{ __lxc_guest_net0 }}'. create reconciles what lxc_guest_net0 names, not
+      an mtu= that was taken out of it; for that, on the node:
+      pct set {{ lxc_guest_vmid }} --net0 '{{ __lxc_guest_net0 }}'
+    quiet: true
+- name: "postcheck | Read the packet size each interface came up with"
+  ansible.builtin.command:
+    argv: [pct, exec, "{{ lxc_guest_vmid }}", --, cat, "/sys/class/net/{{ item.key }}/mtu"]
+  register: __lxc_guest_post_mtus
+  changed_when: false
+  check_mode: false
+  loop: "{{ __lxc_guest_mtus | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+- name: "postcheck | It is the one asked for"
+  ansible.builtin.assert:
+    that: (item.stdout | trim | int) == item.item.value
+    fail_msg: >-
+      {{ item.item.key }} in CT {{ lxc_guest_vmid }} has an MTU of {{ item.stdout | trim }},
+      wanted {{ item.item.value }}. A network that carries less than the guest sends drops
+      the large packets without a word: connections open and then hang. Something in the
+      guest sets it back after Proxmox: look at what brings its interfaces up.
+    quiet: true
+  loop: "{{ __lxc_guest_post_mtus.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
 - name: "postcheck | Extra capabilities are dropped"
   when: lxc_guest_cap_drop | length > 0
   block:
