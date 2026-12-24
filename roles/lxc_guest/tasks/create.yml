@@ -61,6 +61,18 @@
     firstmatch: true
     create: false
   when: lxc_guest_cap_drop | length > 0
+# Proxmox takes the signal that stops a container from its OCI image, and SIGTERM
+# when the image names none. systemd answers SIGTERM by starting itself again,
+# so a shutdown, the node's own included, would wait until its time is up and
+# then cut the guest off. A running container has it from its next start.
+- name: "create | Have a shutdown reach the guest's systemd"
+  ansible.builtin.lineinfile:
+    path: "/etc/pve/lxc/{{ lxc_guest_vmid }}.conf"
+    regexp: '^lxc\.signal\.halt:'
+    line: "lxc.signal.halt: SIGRTMIN+3"
+    insertbefore: '^\['
+    firstmatch: true
+    create: false
 - name: "create | Mount the node's directories into it"
   ansible.builtin.include_tasks: bind_mounts.yml
   when: lxc_guest_bind_mounts | length > 0

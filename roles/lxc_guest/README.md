@@ -21,7 +21,7 @@ The one lifecycle every container in this collection goes through, and the singl
 | `template` | node | yes | fetch the released template into the `local` cache by its pinned `sha256:` when it is not there; refuses a fetch without the pin |
 | `facts` | node | no | node name, `pct`, the template on its storage, the bridge, the CT id's status/config/ownership, the id elsewhere in the cluster |
 | `preflight` | node | no | every precondition below; refuses a privileged request outright |
-| `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), `pct start`, then `connect` |
+| `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), the stop signal its systemd shuts down on, `pct start`, then `connect` |
 | `connect` | node | no | asserts the CT is running, waits for its init and boot, `add_host`s it into `lxc_guest_group` over `proxmox_pct_remote` |
 | `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, bridge, the MAC, features, onboot |
 | `baseline` | **guest** | yes | purges `openssh-server` and any mail server, refuses an SSH daemon or container runtime, writes the baseline marker |

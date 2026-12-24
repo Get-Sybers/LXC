@@ -5,3 +5,10 @@ fixed:
     and stops it by force only when it does not come to rest in time. It used
     to cut the container off, with whatever database it keeps in a directory of
     the node (``lxc_guest_bind_mounts``) still open.
+  - >-
+    ``lxc_guest`` — a container created from a published image can be shut down.
+    The images named no stop signal, so Proxmox sent ``SIGTERM``, which systemd
+    takes for a request to start itself again: every shutdown, the node's own
+    included, waited until its time was up and then cut the container off.
+    ``create`` now sets ``SIGRTMIN+3``, and the images name it. A container that
+    is already running has it from its next start.

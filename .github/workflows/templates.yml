@@ -163,7 +163,7 @@ jobs:
               config: {
                 User: "0:0",
                 Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
-                Entrypoint: ["/sbin/init"], WorkingDir: "/",
+                Entrypoint: ["/sbin/init"], WorkingDir: "/", StopSignal: "SIGRTMIN+3",
                 Labels: {
                   "org.opencontainers.image.source": $src,
                   "org.opencontainers.image.title": $title,
