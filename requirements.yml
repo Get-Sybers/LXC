@@ -29,11 +29,11 @@ collections:
   # reports them as tolerated test-only pins; upgrade_pins raises each within
   # its own major.
   - name: community.docker
-    version: "5.4.0"
+    version: "5.4.2"
     source: https://galaxy.ansible.com
   - name: ansible.posix
     version: "1.6.2"
     source: https://galaxy.ansible.com
   - name: community.general
-    version: "10.3.0"
+    version: "10.7.9"
     source: https://galaxy.ansible.com
