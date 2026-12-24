@@ -2982,12 +2982,13 @@ def tier_rehearsal(check, hub: _FakeGitHub, commit: Callable, run: Callable, fet
     eng.state.set_fact("names", "")
     eng = run(long_list=4)
     names = [eng.state.resolve_alias(rid) for rid in ("github.com/acme/lib.git", "gopkg.in/acme/dep.v2")]
-    check("after an upgrade: one name for one repository", (names, eng.state.repo("gitlab.com/-/snippets")), (["github.com/acme/lib", "github.com/acme/dep"], None))
+    check("after an upgrade: one name for one repository", (names, eng.state.repo("gitlab.com/-/snippets")),
+          (["github.com/acme/lib", "github.com/acme/dep"], None))
     check("after an upgrade: every repository is looked into again without being fetched", (fetched(), eng.unread()), (["github.com/golang/text"], []))
     check("after an upgrade: everything is in its tier", tiers(), before)
+    nowhere = ("unresolved WHERE src = 'github.com/friend/short'", "pkgcache WHERE repo = ''")
     check("after an upgrade: a package that led nowhere is looked up again",
-          [eng.state.q(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"] for table in ("unresolved WHERE src = 'github.com/friend/short'", "pkgcache WHERE repo = ''")],
-          [0, 0])
+          [eng.state.q(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"] for table in nowhere], [0, 0])
     check("after an upgrade: the reasons say what each one is", [
         r["kind"] for r in eng.state.q("SELECT kind FROM reasons WHERE repo = 'github.com/list/needed' ORDER BY kind")], ["listed", "needed"])
 
