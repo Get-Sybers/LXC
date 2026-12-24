@@ -1,0 +1,52 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    lxc_guest_vmid: 999
+    lxc_guest_hostname: molecule-guest
+    lxc_guest_net0: "name=eth0,bridge=vmbr0,ip=192.0.2.10/25,gw=192.0.2.1"
+    lxc_guest_net1: "name=eth1,bridge=vmbr1,ip=192.0.2.150/25"
+    lxc_guest_bind_mounts:
+      mp0: {source: /srv/node/library, path: /srv/library, options: "nodev;noexec;nosuid", read_only: true}
+      mp1: {source: /srv/node/exchange, path: /srv/exchange, keep_owner: true}
+      mp2: {source: /srv/node/state, path: /srv/state, options: noatime}
+  tasks:
+    - name: Read the placement
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_guest
+        tasks_from: facts
+    - name: Each interface carries a MAC of its own, made from the CT id
+      ansible.builtin.assert:
+        that:
+          - __lxc_guest_net0 == lxc_guest_net0 ~ ',hwaddr=02:4C:58:00:03:E7'
+          - __lxc_guest_net1 == lxc_guest_net1 ~ ',hwaddr=02:4C:59:00:03:E7'
+        fail_msg: "net0='{{ __lxc_guest_net0 }}' net1='{{ __lxc_guest_net1 }}'"
+        quiet: true
+    - name: Read a placement that names the second MAC itself
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_guest
+        tasks_from: facts
+      vars:
+        lxc_guest_net1: "name=eth1,bridge=vmbr1,hwaddr=02:00:00:00:00:01"
+    - name: It is kept
+      ansible.builtin.assert:
+        that: __lxc_guest_net1 == 'name=eth1,bridge=vmbr1,hwaddr=02:00:00:00:00:01'
+        fail_msg: "net1='{{ __lxc_guest_net1 }}'"
+        quiet: true
+    - name: Read a placement with one interface
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_guest
+        tasks_from: facts
+      vars:
+        lxc_guest_net1: ""
+    - name: There is no second one
+      ansible.builtin.assert:
+        that: __lxc_guest_net1 == ''
+        fail_msg: "net1='{{ __lxc_guest_net1 }}'"
+        quiet: true
+    - name: Lay out the node's directories and write the mount points
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_guest
+        tasks_from: bind_mounts

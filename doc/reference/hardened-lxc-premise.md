@@ -41,6 +41,9 @@ One sentence governs the rest: **a container has no door of its own — the node
   premise is "robust, not hardened". They stay in the Ludus source tree and never come here.
 - **It is not the cluster tier.** Node-level operations (Ceph, SDN, the credential vault, Ludus) stay in `get_sybers.cluster`
   (`get-sybers/proxmaxxing`). This collection needs only a node, a template, a bridge and an admin PVE API credential from that tier.
+- **A guest on two networks is not a router.** `lxc_guest_net1` puts a guest that relays between two networks, a reverse proxy for one, on
+  both. Only what its service passes on crosses: the guest's firewall drops every forwarded packet (rule 10), and `postcheck` fails a guest
+  that has a second interface nobody asked for.
 - **`nesting=1` is not a breach.** Debian 13's systemd 257 needs nested namespaces to boot; the feature is per-guest input
   (`lxc_guest_features`) and the container stays unprivileged. A *container runtime* inside the guest is the thing rule 3 refuses. The more permissive `with-nesting` AppArmor profile this selects is offset by the per-service systemd sandbox and dropped capabilities (rule 11) and the default-deny firewall (rule 10).
 - **A package that provides `openssh-server` is not an SSH daemon.** GitLab's package depends on `openssh-server`; the `gitlab-mirror`

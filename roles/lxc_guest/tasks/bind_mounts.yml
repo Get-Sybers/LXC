@@ -1,7 +1,8 @@
 ---
 # Node directories mounted into the guest (lxc_guest_bind_mounts). Included by
-# create between the CT's creation and its start. A running CT whose mounts
-# changed is shut down here, and create's start brings it back with them.
+# create between the CT's creation and its start. Whether a mount changed is in
+# __lxc_guest_binds: create shuts a running CT down for it, and its start brings
+# the CT back with them. Nothing here calls pct, so Molecule runs all of it.
 - name: "bind_mounts | Read the ids the node maps an unprivileged guest's root to"
   ansible.builtin.slurp:
     src: "{{ item }}"
@@ -24,9 +25,32 @@
       | map('dirname') | join(', ') }}. The last part of a source is created when it is absent, what it is in is not:
       if that is on a pool, the pool is not mounted.
     quiet: true
+# A directory that keeps its owner is somebody else's: another guest writes it,
+# or a replication does. Taking it over would lock its writer out, and creating
+# it would hide that the writer was never there.
+- name: "bind_mounts | Stat the directories that keep their owner"
+  ansible.builtin.stat:
+    path: "{{ item.value.source }}"
+  register: __lxc_guest_bind_kept
+  loop: "{{ lxc_guest_bind_mounts | dict2items }}"
+  loop_control:
+    label: "{{ item.value.source }}"
+  when: item.value.keep_owner | default(item.value.read_only | default(false)) | bool
+- name: "bind_mounts | They are there already"
+  ansible.builtin.assert:
+    that: item.stat.isdir | default(false)
+    fail_msg: >-
+      {{ item.item.value.source }} is not a directory on the node. lxc_guest_bind_mounts[{{ item.item.key }}]
+      is read_only or keep_owner, so the directory belongs to whoever writes it and is not created here:
+      deploy that first, or create it with the owner it should have. A symbolic link does not count, Proxmox
+      refuses to mount through one.
+    quiet: true
+  loop: "{{ __lxc_guest_bind_kept.results | rejectattr('skipped', 'defined') }}"
+  loop_control:
+    label: "{{ item.item.value.source }}"
 # Owned by the guest's root, so root in the guest can hand subdirectories to its
 # service users, and 0755 so those users can reach theirs.
-- name: "bind_mounts | The directories exist on the node, owned by the guest's root"
+- name: "bind_mounts | The others exist on the node, owned by the guest's root"
   ansible.builtin.file:
     path: "{{ item.value.source }}"
     state: directory
@@ -36,13 +60,15 @@
   loop: "{{ lxc_guest_bind_mounts | dict2items }}"
   loop_control:
     label: "{{ item.value.source }}"
+  when: not (item.value.keep_owner | default(item.value.read_only | default(false)) | bool)
 - name: "bind_mounts | Write the mount points to the CT's config (an API token may not)"
   ansible.builtin.lineinfile:
     path: "/etc/pve/lxc/{{ lxc_guest_vmid }}.conf"
     regexp: "^{{ item.key }}:"
     line: >-
       {{ item.key }}: {{ item.value.source }},mp={{ item.value.path }}{{
-      (',mountoptions=' ~ item.value.options) if item.value.options | default('') | length > 0 else '' }}
+      (',mountoptions=' ~ item.value.options) if item.value.options | default('') | length > 0 else '' }}{{
+      ',ro=1' if item.value.read_only | default(false) | bool else '' }}
     insertbefore: '^\['
     firstmatch: true
     create: false
@@ -50,26 +76,3 @@
   loop_control:
     label: "{{ item.key }}"
   register: __lxc_guest_binds
-- name: "bind_mounts | Read whether the container is running"
-  ansible.builtin.command:
-    argv:
-      - pct
-      - status
-      - "{{ lxc_guest_vmid }}"
-  register: __lxc_guest_bind_status
-  changed_when: false
-  check_mode: false
-- name: "bind_mounts | Shut a running container down so its next start mounts them"  # noqa: no-handler
-  ansible.builtin.command:
-    argv:
-      - pct
-      - shutdown
-      - "{{ lxc_guest_vmid }}"
-      - --timeout
-      - "{{ lxc_guest_create_timeout }}"
-      - --forceStop
-      - "1"
-  changed_when: true
-  when:
-    - __lxc_guest_binds is changed
-    - "'status: running' in __lxc_guest_bind_status.stdout"

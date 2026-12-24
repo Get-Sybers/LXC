@@ -30,3 +30,39 @@
         that: __lxc_guest_failed_cleanly | default(false)
         fail_msg: "lxc_guest did not fail cleanly when pct is absent"
         quiet: true
+    - name: A placement that cannot be what was meant is refused, each for its own reason
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      loop:
+        - name: a second interface on no bridge
+          net1: "name=eth1,ip=192.0.2.150/24"
+          reason: lxc_guest_net1 needs bridge=
+        - name: a second interface with the first one's name
+          net1: "name=eth0,bridge=vmbr1,ip=192.0.2.150/24"
+          reason: lxc_guest_net1 needs bridge=
+        - name: a gateway on both networks
+          net0: "name=eth0,bridge=vmbr0,ip=192.0.2.10/25,gw=192.0.2.1"
+          net1: "name=eth1,bridge=vmbr1,ip=192.0.2.150/25,gw=192.0.2.129"
+          reason: net0 and net1 both name a gateway
+        - name: a mistyped read_only, which would mount writable
+          bind_mounts: {mp0: {source: /var/tmp/library, path: /srv/library, readonly: true}}
+          reason: beside them only options, read_only and keep_owner
+        - name: a read-only directory nobody has written yet
+          tasks_from: bind_mounts
+          bind_mounts: {mp0: {source: /var/tmp/library, path: /srv/library, read_only: true}}
+          reason: /var/tmp/library is not a directory on the node
+      loop_control:
+        loop_var: __lxc_guest_case
+        label: "{{ __lxc_guest_case.name }}"
+    - name: Stat the directory that was not there
+      ansible.builtin.stat:
+        path: /var/tmp/library
+      register: __lxc_guest_uninvited
+    - name: Every one was refused, and nothing was created on the way
+      ansible.builtin.assert:
+        that:
+          - __lxc_guest_accepted is not defined
+          - not __lxc_guest_uninvited.stat.exists
+        fail_msg: >-
+          not refused: {{ __lxc_guest_accepted | default([]) | join('; ') or 'none' }};
+          /var/tmp/library exists: {{ __lxc_guest_uninvited.stat.exists }}
+        quiet: true

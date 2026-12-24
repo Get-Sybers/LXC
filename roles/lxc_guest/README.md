@@ -9,7 +9,7 @@ The one lifecycle every container in this collection goes through, and the singl
   guest over `community.proxmox.proxmox_pct_remote` (`pct exec`).
 - **Collections:** `community.proxmox` (`proxmox` for create/destroy, the `proxmox_pct_remote` connection) and `ansible.builtin`.
 - **Idempotent:** yes. The CT is `state: present` with `update: true` (community.proxmox ≥ 1.0 semantics, pinned explicitly): an absent CT
-  is created, an existing one has its config (description, cores, memory, features, net0, onboot, …) reconciled, and a settled one is
+  is created, an existing one has its config (description, cores, memory, features, net0, net1, onboot, …) reconciled, and a settled one is
   `changed=0`; `baseline` is `changed=0` on a settled guest. `unprivileged` cannot change on an existing CT, so `postcheck` asserts it.
 - **Platforms:** Debian (bookworm, trixie) CT on **Proxmox VE**. **Min ansible:** 2.19.
 
@@ -23,7 +23,7 @@ The one lifecycle every container in this collection goes through, and the singl
 | `preflight` | node | no | every precondition below; refuses a privileged request outright |
 | `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), the stop signal its systemd shuts down on, `pct start`, then `connect` |
 | `connect` | node | no | asserts the CT is running, waits for its init and boot, `add_host`s it into `lxc_guest_group` over `proxmox_pct_remote` |
-| `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, bridge, the MAC, features, onboot |
+| `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, both interfaces' bridge and MAC (and that there is no second one when none is asked for), features, every bind mount and whether it is read-only, onboot |
 | `baseline` | **guest** | yes | purges `openssh-server` and any mail server, refuses an SSH daemon or container runtime, writes the baseline marker |
 | `remove` | node | **yes** | opt-in destroy: refuses without `lxc_guest_confirm_destroy`, refuses a CT without our marker or with another hostname, shuts the CT down cleanly first |
 
@@ -36,6 +36,8 @@ The one lifecycle every container in this collection goes through, and the singl
   made against the wrong node);
 - a template storage that cannot be listed, or a template that is not on it (nothing here downloads one);
 - a bridge that has no interface on this node (a CT on a nonexistent bridge boots looking healthy with no network);
+- a `net1` without `bridge=`, or with the name or the MAC of `net0`, and a gateway on both interfaces;
+- a bind mount without an absolute source and path, or with a key it does not know (a mistyped `read_only` would mount writable);
 - a CT id that exists without this collection's ownership marker, or that is held by a guest on another node.
 
 Ownership is read through `pvesh --output-format json`, never `pct config`, which URL-encodes the description so a marker containing `:` can
@@ -56,8 +58,9 @@ never match. A container created before this collection existed carries neither 
 | `lxc_guest_storage` | `{{ lxc_storage }}` | Rootfs storage (the shared Ceph pool for HA). |
 | `lxc_guest_net0` | DHCP on `{{ lxc_bridge }}` | Full Proxmox `net0`; must carry `bridge=`. A `hwaddr=` in it is kept. |
 | `lxc_guest_hwaddr` | `""` | The guest's MAC, what the DHCP server leases the address to. Empty: derived from the CT id under the collection's locally administered prefix (`02:4C:58:<id>`), so a recreated guest keeps its lease without anyone recording a value; `postcheck` asserts it from Proxmox. |
+| `lxc_guest_net1` | `""` | Full Proxmox `net1`, for a guest on [two networks](#two-networks). Empty: one interface, and a `net1` the CT still has is removed. |
 | `lxc_guest_mounts` | `{}` | Extra volumes as Proxmox mount points (`mpN` → `storage:size-in-GB,mp=/path[,backup=1]`), created with the CT and kept across reconciles. |
-| `lxc_guest_bind_mounts` | `{}` | Node directories mounted into the guest (`mpN` → `source`, `path`, optional `options`), for data that must outlive the CT: the directory is created if absent, owned by the guest's root as the node maps it, and never touched by `remove`. |
+| `lxc_guest_bind_mounts` | `{}` | Node directories mounted into the guest (`mpN` → `source`, `path`, optional `options`, `read_only`, `keep_owner`), for data that must outlive the CT; never touched by `remove`. See [Directories of the node](#directories-of-the-node). |
 | `lxc_guest_features` | `[]` | e.g. `["nesting=1"]` — Debian 13's systemd 257 needs it; the CT stays unprivileged. |
 | `lxc_guest_group` | `lxc_guests` | Play-inventory group `connect` adds the CT to. |
 | `lxc_guest_baseline_marker` | `{{ lxc_baseline_marker_path }}` | Marker path inside the guest; service roles assert it. |
@@ -67,6 +70,42 @@ The collection variables (`lxc_node`, `lxc_template`, `lxc_template_url`, `lxc_t
 `lxc_template_release_base`, `lxc_storage`, `lxc_bridge`, `lxc_baseline_marker_path`, `lxc_template_marker_path`) are defined once in
 [`inventory/group_vars/all/lxc.yml`](../../inventory/example/group_vars/all/lxc.yml). The constants of the premise — the marker text, `unprivileged`,
 the purge list and the forbidden binaries — live in `vars/main.yml` and are not inputs.
+
+## Two networks
+
+```yaml
+lxc_guest_net0: "name=eth0,bridge=vmbr0,ip=192.0.2.10/25,gw=192.0.2.1"
+lxc_guest_net1: "name=eth1,bridge=vmbr1,ip=192.0.2.150/25"
+```
+
+The bridge may be the same one with another `tag=`. `net1` gets a MAC of its own from the CT id (`02:4C:59:<id>`), unless a `hwaddr=` in it
+names one. A guest has one default route, so a gateway on both is refused; two DHCP networks that each hand out a gateway cannot be told
+apart from here and are yours to avoid. A `net1` that is added, changed or removed takes effect on the running CT.
+
+The guest does not route between the two: the baseline's firewall drops everything that would be forwarded, whatever the node's own
+`ip_forward` is. A service's `/etc/nftables.d/` drop-in opens its port on both interfaces unless the rule names one (`iifname "eth1"`).
+
+Taking a part out of `net1`, its gateway for example, is not something `create` reconciles; `postcheck` stops at it and prints the
+`pct set` that does it.
+
+## Directories of the node
+
+| Entry | The directory on the node | In the guest |
+| --- | --- | --- |
+| `source`, `path` | created if absent; owned by the guest's root as the node maps it, `0755`, on every run | writable |
+| … with `keep_owner: true` | must exist; owner, group and mode stay as they are | writable for whoever the owner is in the guest |
+| … with `read_only: true` | as `keep_owner`, unless `keep_owner: false` says otherwise | read-only for everyone, the guest's root included |
+
+```yaml
+lxc_guest_bind_mounts:
+  mp0: {source: /tank/library, path: /srv/library, options: "nodev;noexec;nosuid", read_only: true}
+  mp1: {source: /tank/exchange, path: /srv/exchange, keep_owner: true}
+```
+
+An unprivileged guest's user 1000 is the node's user 101000: a directory another guest's service writes belongs to such an id, and one
+that belongs to an id outside the guest's range (the node's own root) shows up as `nobody` and is reachable as far as its mode lets others.
+On a read-only mount Proxmox applies `nodev`, `noexec` and `nosuid` and ignores other `options`. A mount that is added or changed takes a
+restart, which `create` does.
 
 ## Dependencies
 
@@ -116,6 +155,9 @@ the play sequences node side, baseline, service:
 
 - `default` (positive, hermetic): `prepare` installs `openssh-server` into the Debian substrate, `converge` runs `baseline`, `verify` asserts
   `sshd` is gone and the marker says `baseline=1`; the idempotence step proves a second run is `changed=0`.
-- `guest_negative`: the ensure path off a Proxmox node stops at the `pct` preflight assertion, never in the `proxmox` module.
+- `guest_negative`: the ensure path off a Proxmox node stops at the `pct` preflight assertion, never in the `proxmox` module, and a
+  placement that cannot be what was meant (`net1`, the bind mounts) stops at the assertion that says why.
+- `guest_placement` (positive, hermetic): what `facts` makes of `net0` and `net1`, and what `bind_mounts` does to the node's directories and
+  writes to a CT's config; the idempotence step proves a second run is `changed=0`.
 
 Everything that needs a real node (`create`, `connect`, `postcheck`, `remove`) is exercised by the plays against a live node, not faked.

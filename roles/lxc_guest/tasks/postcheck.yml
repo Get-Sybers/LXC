@@ -59,6 +59,34 @@
       address. create reconciles net0 on every run — check the create task's
       result and `pct config {{ lxc_guest_vmid }}`.
     quiet: true
+- name: "postcheck | Its second interface is the one asked for"
+  vars:
+    __lxc_guest_post_net1: "{{ __lxc_guest_post['net1'] | default('') }}"
+  ansible.builtin.assert:
+    that:
+      - ('bridge=' ~ __lxc_guest_bridge1 ~ ',') in (__lxc_guest_post_net1 ~ ',')
+      - ('HWADDR=' ~ (__lxc_guest_hwaddr1 | upper) ~ ',') in ((__lxc_guest_post_net1 | upper) ~ ',')
+      # What the module compares is what was asked for, so a part dropped from
+      # the inventory, a gateway above all, would stay on the container unseen.
+      - >-
+        __lxc_guest_post_net1.split(',') | map('regex_replace', '=.*$', '')
+        | difference(__lxc_guest_net1.split(',') | map('regex_replace', '=.*$', '')) | difference(['type']) | length == 0
+    fail_msg: >-
+      net1 is '{{ __lxc_guest_post_net1 or '<no net1>' }}', wanted
+      '{{ __lxc_guest_net1 }}'. create reconciles what lxc_guest_net1 names, not
+      what was taken out of it; for that, on the node:
+      pct set {{ lxc_guest_vmid }} --net1 '{{ __lxc_guest_net1 }}'
+    quiet: true
+  when: __lxc_guest_net1 | length > 0
+- name: "postcheck | It has no second interface when none is asked for"
+  ansible.builtin.assert:
+    that: "'net1' not in __lxc_guest_post"
+    fail_msg: >-
+      lxc_guest_net1 is empty and CT {{ lxc_guest_vmid }} still has
+      net1='{{ __lxc_guest_post['net1'] | default('') }}': the guest is on a
+      network nobody asked for. Check the create task's result.
+    quiet: true
+  when: __lxc_guest_net1 | length == 0
 - name: "postcheck | Extra capabilities are dropped"
   when: lxc_guest_cap_drop | length > 0
   block:
@@ -89,12 +117,14 @@
       create task's result and `pct config {{ lxc_guest_vmid }}`.
     quiet: true
   when: lxc_guest_features | length > 0
-- name: "postcheck | It carries every bind mount"
+- name: "postcheck | It carries every bind mount, read-only where asked"
   ansible.builtin.assert:
-    that: (__lxc_guest_post[item.key] | default('')) is search('^' ~ (item.value.source | regex_escape) ~ ',mp=' ~ (item.value.path | regex_escape) ~ '(,|$)')
+    that:
+      - (__lxc_guest_post[item.key] | default('')) is search('^' ~ (item.value.source | regex_escape) ~ ',mp=' ~ (item.value.path | regex_escape) ~ '(,|$)')
+      - ('ro=1' in (__lxc_guest_post[item.key] | default('')).split(',')) == (item.value.read_only | default(false) | bool)
     fail_msg: >-
       CT {{ lxc_guest_vmid }} has {{ item.key }}='{{ __lxc_guest_post[item.key] | default('') }}',
-      wanted {{ item.value.source }} at {{ item.value.path }}.
+      wanted {{ item.value.source }} at {{ item.value.path }}, {{ 'read-only' if item.value.read_only | default(false) | bool else 'writable' }}.
     quiet: true
   loop: "{{ lxc_guest_bind_mounts | dict2items }}"
   loop_control:
@@ -112,7 +142,8 @@
   ansible.builtin.debug:
     msg: >-
       LXC GUEST {{ lxc_guest_vmid }} ({{ lxc_guest_hostname }}) running on
-      {{ lxc_guest_node }}, bridge {{ __lxc_guest_bridge }}, hwaddr {{ __lxc_guest_hwaddr }}, unprivileged,
+      {{ lxc_guest_node }}, bridge {{ __lxc_guest_bridge }}, hwaddr {{ __lxc_guest_hwaddr }},
+      net1={{ __lxc_guest_net1 or '<none>' }}, unprivileged,
       features={{ __lxc_guest_post['features'] | default('') or '<none>' }},
       onboot={{ __lxc_guest_post['onboot'] | default(0) }}. Service
       configuration is the service role's job, after the baseline.

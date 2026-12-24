@@ -10,7 +10,9 @@ to the new service the moment its role exists, because `scripts/check_lxc_bounda
 2. **A role `lxc_<service>`** with four entry points: `bake` (inside the build rootfs — install, users, units, wants links; chroot-safe,
    no credentials, no start), `container` (node side — include `lxc_guest` with the placement, template URL and checksum), `server`
    (guest side — assert the baseline marker and the template marker first, then configure and start), `remove` (node side — include
-   `lxc_guest` `tasks_from: remove`). Its defaults point at the collection variables in `inventory/group_vars/all/lxc.yml` and name its
+   `lxc_guest` `tasks_from: remove`). A service on two networks passes `lxc_guest_net1`; one that uses a directory of the node passes
+   `lxc_guest_bind_mounts`, with `read_only` where it only reads and `keep_owner` where another guest writes too
+   ([`lxc_guest`](../../roles/lxc_guest/README.md#two-networks)). Its defaults point at the collection variables in `inventory/group_vars/all/lxc.yml` and name its
    released template.
 3. **An API-client role `lxc_<service>_item`** (or similar) if operators need to put data into the running service.
 4. **A play `deploy-<service>.yml`** sequencing: `lxc_preflight` → `container` → `lxc_guest` `baseline` → `server`, plus the opt-in destroy play

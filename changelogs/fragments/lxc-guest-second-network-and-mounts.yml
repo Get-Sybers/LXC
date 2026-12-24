@@ -1,0 +1,24 @@
+---
+added:
+  - >-
+    ``lxc_guest`` — ``lxc_guest_net1`` puts a guest on a second network. It gets
+    a MAC of its own from the CT id (``02:4C:59:<id>``), ``preflight`` refuses a
+    second interface without a bridge, with the first one's name or MAC, or with
+    a second gateway, and ``postcheck`` reads it back from Proxmox.
+  - >-
+    ``lxc_guest`` — ``read_only`` in ``lxc_guest_bind_mounts`` mounts a directory
+    of the node so that nobody in the guest can write to it, its root included.
+  - >-
+    ``lxc_guest`` — ``keep_owner`` in ``lxc_guest_bind_mounts`` leaves the owner,
+    group and mode of the directory as they are, for one that another guest
+    writes. Such a directory has to exist. It is the default for a ``read_only``
+    one.
+changed:
+  - >-
+    ``lxc_guest`` — a ``net1`` that a container has and ``lxc_guest_net1`` does
+    not name is removed on the next run. A container that was given a second
+    interface by hand needs it in ``lxc_guest_net1`` to keep it.
+  - >-
+    ``lxc_guest`` — ``preflight`` refuses an entry of ``lxc_guest_bind_mounts``
+    with a key it does not know, so that a mistyped ``read_only`` cannot mount a
+    directory writable.

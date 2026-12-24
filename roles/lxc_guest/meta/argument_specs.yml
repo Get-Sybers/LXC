@@ -88,6 +88,14 @@ argument_specs:
         description: >-
           The guest's MAC, what the DHCP server leases the address to. Empty: derived from the CT id under
           the collection's locally administered prefix (02:4C:58:<id>), so a recreated guest keeps its lease.
+      lxc_guest_net1:
+        type: str
+        required: false
+        default: ""
+        description: >-
+          Full Proxmox net1 spec, for a guest on two networks. Must carry bridge=<name> and a name= other than
+          net0's; at most one of the two names a gateway. A hwaddr= in it is kept; otherwise the MAC is derived
+          from the CT id (02:4C:59:<id>). Empty: one interface, and a net1 the CT still has is removed.
       lxc_guest_nameserver:
         type: str
         required: false
@@ -105,8 +113,10 @@ argument_specs:
         required: false
         default: {}
         description: >-
-          Node directories mounted into the guest (mpN -> source, path and optionally options). Created if absent, owned
-          by the guest's root, and left alone when the guest is destroyed; empty for none.
+          Node directories mounted into the guest (mpN -> source, path and optionally options, read_only, keep_owner).
+          Created if absent and owned by the guest's root, or, with keep_owner (the default for a read_only one),
+          required to exist and left with the owner, group and mode they have. Left alone when the guest is
+          destroyed; empty for none.
       lxc_guest_features:
         type: list
         elements: str
