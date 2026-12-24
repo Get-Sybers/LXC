@@ -136,7 +136,8 @@ make upgrade     # raise every pin to its galaxy.yml ceiling, then re-run confor
 Every Monday the `Update pins` workflow raises the pins that can be raised, the pre-commit hook revisions and the collection pins, and
 opens one pull request with the raise, which the checks then judge like any other. It opens it with a personal access token of the
 repository's owner, because a pull request opened with a workflow's own token starts no CI run. The token is a fine-grained one for this
-repository, with read and write access to contents and pull requests, kept in the secret `UPDATE_PINS_TOKEN`.
+repository, with read and write access to contents and pull requests. It is the secret `UPDATE_PINS_TOKEN` of the environment
+`update-pins`, which only the default branch may use, and the job that is given it runs nothing but the runner's own `gh` and `jq`.
 
 ### Testing
 
