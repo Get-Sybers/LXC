@@ -26,21 +26,45 @@ each of them by name when it starts: a release that lacks one is refused then, n
 ## A run
 
 `gitlab-mirror-sync.timer` starts `gitlab-mirror-sync@run.service` once a week (`lxc_gitlab_mirror_schedule`; `Persistent=true`, so a
-run missed while the host was off starts at the next boot). A run takes a lock, so two never overlap. It does four things:
+run missed while the host was off starts at the next boot). A run takes a lock, so two never overlap. It does five things:
 
 1. **Ask GitHub what is new.** The seed is listed with `gh api`: `user/repos` (owned), the repositories of every organisation where the
    account's membership is `admin` (owned), `user/starred`, and `users/<login>/repos` and `users/<login>/starred` for every account in
    `user/following`. The listing says when each repository was last pushed to. Every other GitHub repository in the mirror is asked about a
    hundred to a request (GraphQL). An account that no longer answers is reported and does not stop the run.
-2. **Fetch what moved, and what is not there yet.** A repository on GitHub whose last push the mirror has is not touched. A repository on
-   another host is fetched every time, since only a fetch tells whether it changed; one with nothing new costs one request.
-3. **Look into it.** Within `reference_depth` of the seed, a repository whose default branch moved is searched for what it names, and what
-   the mirror does not have yet joins the queue at once. A new dependency so comes in with the change that names it.
-4. **Report.**
+2. **Enter every name in the web** (below), and ask GitHub about the ones it was never asked about.
+3. **Fetch what moved, and what is not there yet.** A repository on GitHub whose last push the mirror has is not touched, and neither is one
+   whose last push was made before the last fetch began: that push came with it. A repository on another host is fetched by every run, since
+   only a fetch tells whether it changed; one with nothing new costs one request.
+4. **Look into it.** Within `reference_depth` of the seed, a repository whose default branch moved is searched for what it names. What it
+   names joins the web at once, so a new dependency comes in with the change that names it.
+5. **Report.**
 
-Steps 2 and 3 share one queue, ordered by tier, then depth (below), then size, the smallest first: a few giants take up most of a pool, so a
-disk that does not hold all of it holds nearly all of its repositories this way. A run that was cut off and is started again goes on where it stopped,
-because every repository is recorded as it finishes.
+Steps 2 to 4 go on side by side. The queue of what is to be fetched is ordered by tier, then depth (below), then size, the smallest first: a
+few giants take up most of a pool, so a disk that does not hold all of it holds nearly all of its repositories this way. A run that was cut off
+and is started again goes on where it stopped, because every repository is recorded as it finishes. It does not ask about a name again that
+was answered, and a repository on another host that came in less than a day ago is left for the next run.
+
+## The web
+
+Everything the mirror knows of is in one web: the repositories, what puts each one in the pool, what names what, which name leads to which
+repository, and which repository was made from which. The web is what feeds the queue. A name has to go through it before anything is fetched
+for it, so the queue holds each repository once, however many texts name it and whatever they call it:
+
+| In the web | Is |
+| --- | --- |
+| a repository | what GitHub knows under this very name, or a repository on another host. It is what is fetched |
+| another name | a link to the repository. GitHub says so for one that was renamed or moved; the rest are ways of writing: capitals, a `.git` or `.wiki.git` at the end, another host of the same forge, `gopkg.in/<owner>/<name>.v2` for `github.com/<owner>/<name>` |
+| a dead name | nothing is there. It is asked about again once in `deps_cache_days` |
+
+**Forks.** The web notes of every fork what it is a fork of, and that is all it does with that. A fork is mirrored when it is in the pool, like
+any other repository: the account or one it follows has it or has starred it, or a repository of the pool names it. It brings in neither its
+original nor other forks of the same repository; those come in when they are in the pool themselves. `forks.txt` beside the report lists the
+forks, what each is a fork of, and whether the mirror has that too.
+
+GitHub is asked about new names fifty to a request, while repositories are being fetched, and about fewer when nothing else is left to do or
+when one of them is more wanted than what waits. When a release reads names otherwise than the one before, its first run goes through the names
+that are in the web already, and looks up again which repository the packages belong to that led nowhere.
 
 ## The pool and its tiers
 
@@ -72,7 +96,10 @@ these (D2):
 
 Binary files are skipped, and so are text files over `max_scan_file_kb` (1024) or manifests over `max_manifest_kb` (16384). A package
 name is resolved to its source repository through [deps.dev](https://deps.dev) (npm, PyPI, Go, Cargo, Maven, NuGet, RubyGems), and the
-answer is cached for `deps_cache_days` (30) (D3). An Ansible collection or role is resolved through [Galaxy](https://galaxy.ansible.com).
+answer is cached for `deps_cache_days` (30) (D3). Where the index has no source repository for a package, its issue tracker or home page is
+taken when that is on a forge. A Go import path is looked up from its full length to its first part, and what a shorter path leads to is
+remembered for every package below it; `golang.org/x/<name>` and `gopkg.in/…` are the GitHub repositories they stand for, and the repository's
+own module is not looked up. An Ansible collection or role is resolved through [Galaxy](https://galaxy.ansible.com).
 An index that does not answer is asked again by the next run, never recorded as "no repository". A package name that leads nowhere is listed
 in `unresolved.txt` beside the report (D4). References are followed to any public HTTPS git host, or only to `reference_hosts` when that is
 set (D8).
@@ -89,7 +116,8 @@ own check when it fetches, so a mirrored text cannot point the mirror at the net
 ## Identity and the GitLab path
 
 A repository's identity is `host/owner/name`, lower-cased (D6). For GitHub it is the name GitHub answers with. A rename is recorded as a
-redirect, and the old identity's status becomes `renamed`. Forks are separate repositories.
+redirect, and the old identity's status becomes `renamed`. When the mirror has the repository already, its GitLab project moves to the new
+path with everything it holds, and GitLab redirects the old one. Forks are separate repositories.
 
 Each repository is the private project `mirror/<host>/<owner>/<name>` (M2). **The escape rule:** a path segment GitLab accepts as it is
 stays as it is. GitLab accepts a segment that is lower-case `[a-z0-9]` with single `.`, `_` or `-` between them, does not end in `.git`
@@ -111,11 +139,11 @@ apart. GitLab reads both as a link to a wiki page. In the free edition a group h
 - **Either object format.** A repository in git's newer SHA-256 format is mirrored in it. (GitLab still calls its support for that format an
   experiment: browsing one may have rough edges, cloning it does not.)
 - **Git LFS objects** of a repository whose `.gitattributes` uses LFS are fetched too. The history is mirrored whether or not they can be had.
-  What the mirror lacks of them is in the report, and is asked for again by the next run, with one exception: GitHub refuses a fine-grained
+  What the mirror lacks of them is in the report, and is asked for again by the next run, with two exceptions. GitHub refuses a fine-grained
   token the LFS files of every repository its account does not own, public or not. They stay out, and are counted in the report, unless
   `lfs_without_token` allows those files, and nothing else, to be asked for without the token. The files of one repository are left out when
-  they are over `lfs_max_gb` (10), unless the account owns it or it is on the include list: GitHub does not count them in the size it
-  reports.
+  they are over `lfs_max_gb` (10), unless the account owns it or it is on the include list, and until that is raised: GitHub does not count
+  them in the size it reports.
 - **Release files** are copied, as GitLab generic packages (`release/<tag>/<file>`), for repositories on `release_include` only. Wikis, issues
   and pull requests are not copied (M7). GitHub Actions workflows are part of the history and are mirrored with it; GitLab runs nothing.
 
@@ -125,7 +153,8 @@ The mirror is in no hurry, and the account it reads GitHub with has other uses:
 
 - GitHub is always asked with the token, for public repositories too. An organisation that refuses the token has its repositories reported, not
   fetched anonymously. (`lfs_without_token`, off by default, is the one exception: LFS files, above.)
-- `requests_per_minute` (20) to any one host for git, one request a second at most to GitHub's API.
+- `requests_per_minute` (20) to any one host for git, one request a second at most to GitHub's API. After a query about many repositories,
+  GitHub is asked nothing for as long as it took to answer.
 - `concurrency` (2) repositories at once; of those over `large_repo_gb` (2), one.
 - 1000 of the token's 5000 API requests an hour are left alone. Below that, everything waits until the hour is over; a `Retry-After` is honoured.
 - A host that answers "too many requests" is left alone for 15 minutes.
@@ -147,13 +176,13 @@ size is the one GitHub reports before the fetch; another host does not say.
 | `failing` | failed in `failing_after_runs` (2) runs in a row; each run tries `attempts` (3) times with a pause between (R1) |
 | `upstream-gone` | upstream answers that the repository does not exist, or never did; a copy stays |
 | `access-lost` | a private repository the token can no longer read; the copy stays |
-| `renamed` | renamed upstream; the new name is mirrored |
+| `renamed` | another name of a repository, which is mirrored under its own |
 | `skipped-size` / `skipped-budget` | not added: over the per-repository limit, or no room; added once there is |
 | `excluded` | on the exclude list |
 
 ## The report (R3, R4, R5, ST5, A6)
 
-Each run commits `latest.md`, `reports/<date>.md`, `unresolved.txt` and `gitconfig` to `mirror/reports`. The report gives counts of
+Each run commits `latest.md`, `reports/<date>.md`, `unresolved.txt`, `forks.txt` and `gitconfig` to `mirror/reports`. The report gives counts of
 repositories added, updated, unchanged, failed, gone upstream, dead references, skipped and renamed, and names them, each new one with the
 reason it is there. It also shows storage by tier, the budget and free space, the token's expiry, and the GitHub API requests made. A failed
 run, an expiring token, a failure ratio over `notify_failure_ratio` or a damaged repository opens an issue in the same project; while that
@@ -181,6 +210,7 @@ credentials; the queries read the state database.
 | `gitlab-mirror-sync changes [<day>]` | what came in, moved or failed since a day (since the last run began, when left out) |
 | `gitlab-mirror-sync why <host/owner/name>` | the chain of reasons that put it in the mirror (D7, upwards) |
 | `gitlab-mirror-sync dependents <host/owner/name>` | what names it (D7, downwards) |
+| `gitlab-mirror-sync forks [<host/owner/name>]` | the forks in the pool (or those of one repository), and whether the mirror has the original too |
 | `gitlab-mirror-sync status [<status>]` | repositories by status, with the last error |
 | `gitlab-mirror-sync gitconfig` | the `insteadOf` lines |
 | `gitlab-mirror-sync check` | whether GitLab's fetch service answers, and this GitLab has what it needs |

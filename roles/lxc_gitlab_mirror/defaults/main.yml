@@ -11,7 +11,7 @@ lxc_gitlab_mirror_hostname: gitlab-mirror
 # gitlab-mirror/template.yml sets the same X.Y.Z for the bake): it names the
 # artifact, the release tag and the template marker, and server refuses a
 # guest baked at another. Raised with every change to the image.
-lxc_gitlab_mirror_template_version: "0.3.2"
+lxc_gitlab_mirror_template_version: "0.4.0"
 lxc_gitlab_mirror_template_name: "gitlab-mirror"
 lxc_gitlab_mirror_template_file: >-
   debian-13-gitlab-mirror_{{ lxc_gitlab_mirror_template_version }}_{{ lxc_gitlab_mirror_arch }}.tar.zst

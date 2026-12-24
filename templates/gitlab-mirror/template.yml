@@ -16,7 +16,7 @@ lxc_gitlab_mirror_gitlab_version: "19.7.0"
 lxc_gitlab_mirror_gitlab_package_version: "19.7.0-ce.0"
 lxc_gitlab_mirror_arch: amd64
 lxc_gitlab_mirror_apt_key_fingerprint: "F6403F6544A38863DAA0B6E03F01618A51312F3F"
-lxc_template_version: "0.3.2"
+lxc_template_version: "0.4.0"
 lxc_template_service_version: "{{ lxc_gitlab_mirror_gitlab_version }}"
 lxc_template_arch: "{{ lxc_gitlab_mirror_arch }}"
 lxc_template_output: "debian-13-{{ lxc_template_name }}_{{ lxc_template_version }}_{{ lxc_template_arch }}.tar.zst"

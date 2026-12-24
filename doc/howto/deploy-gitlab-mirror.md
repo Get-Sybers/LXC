@@ -127,7 +127,7 @@ bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
   `github.com` (and every other mirrored host) at the mirror, including the few repositories whose GitLab path had to be escaped. Include it
   from your `~/.gitconfig` (`[include] path = …`). From then on, `git clone https://github.com/<owner>/<name>` fetches from the mirror.
 - **The weekly report:** `mirror/reports`, `latest.md` and `reports/<date>.md`: repositories added and why, updated, failed, gone and
-  skipped, storage, unresolved references (`unresolved.txt`), token expiry. A failed run, a damaged repository, an expiring token
+  skipped, storage, unresolved references (`unresolved.txt`), forks (`forks.txt`), token expiry. A failed run, a damaged repository, an expiring token
   or too many failures also open an issue there. GitLab mails it to the group's members once outgoing email is set up
   (`lxc_gitlab_mirror_gitlab_rb_extra`), and `lxc_gitlab_mirror_notify_webhook` receives it as JSON.
 
@@ -139,7 +139,7 @@ bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
   or the node's firewall): on a client with the `gitconfig` included and no internet, clone a chosen repository and build it. Then lift
   the block (`pct exec <vmid> -- systemctl reload nftables`).
 - `pct exec <vmid> -- gitlab-mirror-sync why github.com/<owner>/<name>` explains why a repository is in the mirror, and
-  `… dependents github.com/<owner>/<name>` lists what names it.
+  `… dependents github.com/<owner>/<name>` lists what names it, `… forks github.com/<owner>/<name>` its forks.
 
 ## Backups and upgrades
 
