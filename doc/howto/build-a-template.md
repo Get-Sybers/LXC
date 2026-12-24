@@ -36,6 +36,10 @@ A `bake` entry point is chroot-safe by construction: it installs, creates users,
 `multi-user.target.wants` symlinks (what `systemctl enable` does for `WantedBy=multi-user.target`), and it never starts a service or
 touches a credential. Everything site-specific stays in `server`, which runs in the booted container.
 
+A pull request builds what it changes. CI's `bake` job builds every template whose image the change decides (the files the Version Gate
+watches; a change to the bake play builds them all), with the toolchain, the play and the arguments of the Templates workflow below. It
+keeps nothing and publishes nothing, and holds no permission to. So a bake that no longer works fails the pull request, not the release.
+
 ## 3. The publish
 
 [`.github/workflows/templates.yml`](../../.github/workflows/templates.yml):

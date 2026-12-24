@@ -1,0 +1,14 @@
+---
+trivial:
+  - >-
+    A pull request no longer passes as tested when no test ran for what it
+    changes. ``all_green`` holds every CI job to what the plan asked of it: a job
+    the plan asked for has to have succeeded, and ``skipped`` counts only where
+    the plan asked for nothing. The planner (``scripts/molecule_lanes.py``) has a
+    rule for every file and fails on one it cannot place. Where it selected
+    nothing for a play, a manifest or a workflow, CI now builds every template
+    whose image a change decides (the ``bake`` job: the Templates workflow's own
+    steps, publishing nothing), and a check of its own,
+    ``every changed file is tested``, names each changed file that no CI job can
+    run. A skipped ``molecule`` job is shown under that name, no longer under the
+    unevaluated expression of its name.
