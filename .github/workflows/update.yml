@@ -5,21 +5,23 @@
 # one that is open. A hook release is taken once it is seven days old, as the
 # other updaters of this repository take theirs.
 #
-# The pull request is opened as a GitHub App, not with the workflow's own
-# token: a pull request opened with that token starts no CI run, so it could
-# never pass the checks `main` requires. The App is installed on this
-# repository with read and write access to contents and pull requests, and
-# nothing else. The workflow reads its client ID from the repository variable
-# BOT_APP_CLIENT_ID and its private key from the secret BOT_APP_PRIVATE_KEY.
+# The pull request is opened with a personal access token of the repository's
+# owner, the secret UPDATE_PINS_TOKEN, not with the workflow's own token: a
+# pull request opened with that one starts no CI run, so it could never pass
+# the checks `main` requires. The token is a fine-grained one, for this
+# repository, with read and write access to contents and pull requests and
+# nothing else. A GitHub App would do the same and leave the owner's name out
+# of it; its key is the one thing that has to be at hand for that.
 #
-# The commit is made through the API with no author of its own, so GitHub
-# signs it as the App. The branch automation/update-pins is rebuilt on the
-# default branch on every run that finds something to raise: one commit, the
-# whole raise.
+# The commit is made with createCommitOnBranch, which GitHub signs. That needs
+# a branch to commit onto, so a scratch branch is started on the default
+# branch, the raise is committed there, and the pull request's branch,
+# automation/update-pins, is then moved to that commit in one step: an open
+# pull request is refreshed and never emptied.
 #
 # A pull request that changes this workflow or scripts/upgrade_pins.py runs it
 # as the pull request has it: the same two commands, and it stops before the
-# App's token is asked for.
+# token is used.
 name: Update pins
 on:
   schedule:
@@ -71,43 +73,59 @@ jobs:
             git diff -- .pre-commit-config.yaml requirements.yml
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Ask for the App's token
+      - name: The token is there and GitHub takes it
         id: token
         if: github.event_name != 'pull_request' && steps.pins.outputs.raise == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.BOT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_PINS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The secret UPDATE_PINS_TOKEN is not set, so the raise cannot be opened as a pull request."
+            exit 1
+          fi
+          if ! gh api --include user > "$RUNNER_TEMP/whoami" 2>/dev/null; then
+            echo "::error::GitHub refuses the token in UPDATE_PINS_TOKEN: it has run out or was revoked. Make a new one and store it."
+            exit 1
+          fi
+          expires="$(grep -i '^github-authentication-token-expiration:' "$RUNNER_TEMP/whoami" | cut -d' ' -f2- | tr -d '\r' || true)"
+          rm -f "$RUNNER_TEMP/whoami"
+          if [ -z "$expires" ]; then
+            echo "The token has no end date." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          left=$(( ($(date -u -d "$expires" +%s) - $(date -u +%s)) / 86400 ))
+          echo "The token is good for $left more days, until $expires." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$left" -lt 30 ]; then
+            echo "::warning::UPDATE_PINS_TOKEN runs out in $left days. Make a new token and store it before then, or this workflow starts failing."
+          fi
       - name: Commit the raise to its branch
         id: commit
         if: steps.token.outcome == 'success'
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_TOKEN: ${{ secrets.UPDATE_PINS_TOKEN }}
           GH_REPO: ${{ github.repository }}
           BASE: ${{ github.event.repository.default_branch }}
           BRANCH: automation/update-pins
           TITLE: "build(deps): raise pinned linters and collection versions"
-        # One commit on top of the default branch as it is now, made of the two
-        # files as the commands above left them. The branch is moved to it in
-        # one step, so an open pull request is refreshed and never emptied.
         run: |
           base="$(gh api "repos/$GH_REPO/git/ref/heads/$BASE" --jq .object.sha)"
-          base_tree="$(gh api "repos/$GH_REPO/git/commits/$base" --jq .tree.sha)"
-          tree="$(jq --null-input --arg base_tree "$base_tree" \
+          gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH-next" >/dev/null 2>&1 || true
+          gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH-next" -f "sha=$base" >/dev/null
+          commit="$(jq --null-input --arg repo "$GH_REPO" --arg branch "$BRANCH-next" --arg base "$base" --arg title "$TITLE" \
             --rawfile hooks .pre-commit-config.yaml --rawfile pins requirements.yml '{
-              base_tree: $base_tree,
-              tree: [
-                {path: ".pre-commit-config.yaml", mode: "100644", type: "blob", content: $hooks},
-                {path: "requirements.yml", mode: "100644", type: "blob", content: $pins}
-              ]
-            }' | gh api --method POST "repos/$GH_REPO/git/trees" --input - --jq .sha)"
-          commit="$(jq --null-input --arg message "$TITLE" --arg tree "$tree" --arg parent "$base" \
-            '{message: $message, tree: $tree, parents: [$parent]}' \
-            | gh api --method POST "repos/$GH_REPO/git/commits" --input - --jq .sha)"
-          # Every commit on this repository is a signed one: the branch is moved
-          # only to a commit GitHub has signed.
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $base,
+                message: {headline: $title},
+                fileChanges: {additions: [
+                  {path: ".pre-commit-config.yaml", contents: ($hooks | @base64)},
+                  {path: "requirements.yml", contents: ($pins | @base64)}
+                ]}
+              }}
+            }' | gh api graphql --input - --jq .data.createCommitOnBranch.commit.oid)"
+          # Every commit on this repository is a signed one: the pull request's
+          # branch is moved only to a commit GitHub has signed.
           signed="$(gh api "repos/$GH_REPO/git/commits/$commit" --jq .verification.verified)"
           echo "commit ${commit:0:7} on ${base:0:7}, signed by GitHub: $signed" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$signed" = true
@@ -116,10 +134,11 @@ jobs:
           else
             gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$commit" >/dev/null
           fi
+          gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH-next" >/dev/null
       - name: Open or refresh the pull request
         if: steps.commit.outcome == 'success'
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_TOKEN: ${{ secrets.UPDATE_PINS_TOKEN }}
           GH_REPO: ${{ github.repository }}
           BASE: ${{ github.event.repository.default_branch }}
           BRANCH: automation/update-pins

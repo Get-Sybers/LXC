@@ -3,10 +3,10 @@ trivial:
   - >-
     The weekly Update pins workflow works. It needed a bot App's credentials to
     open its pull request, the repository held none, and so every run failed at
-    its first step. The App exists now: the workflow reads its client ID from
-    the variable ``BOT_APP_CLIENT_ID`` and its private key from the secret
-    ``BOT_APP_PRIVATE_KEY``, makes the raise one commit that GitHub signs, and
-    opens one pull request or refreshes the one that is open. A hook release is
-    taken once it is seven days old. A pull request that changes the workflow or
-    ``scripts/upgrade_pins.py`` runs both commands as the pull request has them,
-    and ``upgrade_pins.py`` keeps the quotes around a version it raises.
+    its first step. It now opens the pull request with a fine-grained personal
+    access token of the owner, the secret ``UPDATE_PINS_TOKEN``, makes the raise
+    one commit that GitHub signs, and opens one pull request or refreshes the one
+    that is open. A hook release is taken once it is seven days old. A pull
+    request that changes the workflow or ``scripts/upgrade_pins.py`` runs both
+    commands as the pull request has them, and ``upgrade_pins.py`` keeps the
+    quotes around a version it raises.
