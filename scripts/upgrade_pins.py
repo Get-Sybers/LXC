@@ -8,6 +8,7 @@ comments.
 Exit 0 whether or not anything changed; the caller diffs the file. Run
 `scripts/check_pins.py` (or `make conform`) afterwards.
 Usage: scripts/upgrade_pins.py [--root DIR] [--dry-run]
+       scripts/upgrade_pins.py --self-test
 Needs: pyyaml, packaging.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 import yaml
@@ -69,7 +71,7 @@ def same_major(current: Version) -> SpecifierSet:
 
 
 def rewrite(path: Path, updates: dict[str, str]) -> None:
-    """Replace `version:` lines inside the entries named in updates, keeping comments."""
+    """Replace `version:` lines inside the entries named in updates, keeping comments and each pin's own quoting."""
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     current: str | None = None
     out: list[str] = []
@@ -77,18 +79,50 @@ def rewrite(path: Path, updates: dict[str, str]) -> None:
         m = re.match(r"^\s*-\s+name:\s*(\S+)\s*$", line)
         if m:
             current = m.group(1).strip("'\"")
-        v = re.match(r"^(\s*)version:\s*(\S+)\s*$", line)
+        v = re.match(r"^(\s*)version:\s*(['\"]?)\S+?\2\s*$", line)
         if v and current in updates:
-            line = f"{v.group(1)}version: {updates[current]}\n"
+            line = f"{v.group(1)}version: {v.group(2)}{updates[current]}{v.group(2)}\n"
         out.append(line)
     path.write_text("".join(out), encoding="utf-8")
+
+
+def self_test() -> int:
+    """The parts that need no network: which release is picked, and what a rewrite leaves alone."""
+    before = ("---\n# a comment that stays\ncollections:\n  - name: a.one\n    version: \"1.2.0\"\n    source: https://galaxy.ansible.com\n"
+              "  - name: a.two\n    version: '3.0.1'\n  - name: https://example.org/three.git\n    type: git\n    version: v0.1.0  \n"
+              "  - name: a.four\n    version: \"9.9.9\"\n")
+    after = (before.replace('"1.2.0"', '"1.4.2"').replace("'3.0.1'", "'3.2.0'").replace("version: v0.1.0  \n", "version: v0.3.0\n"))
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "requirements.yml"
+        path.write_text(before, encoding="utf-8")
+        rewrite(path, {"a.one": "1.4.2", "a.two": "3.2.0", "https://example.org/three.git": "v0.3.0"})
+        got = path.read_text(encoding="utf-8")
+    if got != after:
+        print(f"BAD rewrite:\n{got}")
+        bad = 1
+    versions = [Version(v) for v in ("1.2.0", "1.4.2", "1.5.0rc1", "2.0.0")]
+    picks = [
+        (best(versions, same_major(Version("1.2.0"))), Version("1.4.2")),    # the newest of the same major, no pre-release
+        (best(versions, SpecifierSet(">=1.0.0,<1.3.0")), Version("1.2.0")),  # the bound decides
+        (best(versions, SpecifierSet(">=3.0.0")), None),                     # nothing inside the bound
+    ]
+    for got_pick, want in picks:
+        if got_pick != want:
+            print(f"BAD pick: {got_pick}, expected {want}")
+            bad = 1
+    print("self-test " + ("FAILED" if bad else "passed"))
+    return bad
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
     root = Path(args.root)
     galaxy = load(root / "galaxy.yml")
     bounds = {k: str(v) for k, v in (galaxy.get("dependencies") or {}).items()}

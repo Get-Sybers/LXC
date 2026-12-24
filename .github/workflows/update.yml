@@ -1,39 +1,43 @@
 ---
-# Weekly: raise the pre-commit hook revisions (prek update ->
-# .pre-commit-config.yaml) and the collection pins (scripts/upgrade_pins.py ->
-# requirements.yml), then open or refresh a single pull request. The bot App
-# token is what lets that PR trigger CI.
+# Weekly: find the pins that can be raised, the pre-commit hook revisions
+# (prek update -> .pre-commit-config.yaml) and the collection pins
+# (scripts/upgrade_pins.py -> requirements.yml), and report them in one issue,
+# opened and then updated in place, with the change as a diff. When every pin
+# is current the issue is closed.
 #
-# The pull request is committed and opened with git and the runner's gh (both
-# GitHub's own), not peter-evans/create-pull-request: the repository's Actions
-# policy admits actions by Get-Sybers, GitHub and Marketplace-verified creators
-# only, and that action is none of those. The automation/update-pins branch is
-# rebuilt from the current main on every run that finds something to raise.
+# It reports; it does not open the pull request. A pull request opened with a
+# workflow's own token starts no CI run, so it could never pass the checks
+# `main` requires, and one that does start CI needs a credential of its own (a
+# bot App or a personal token), which this repository does not hold. Raising
+# the pins is a pull request like any other: `prek update` and `make upgrade`
+# apply what the issue lists, and `make upgrade` runs the whole gate.
+#
+# A pull request that changes this workflow or scripts/upgrade_pins.py runs it
+# as the pull request has it: the same two commands, reporting nothing.
 name: Update pins
 on:
   schedule:
     - cron: "20 19 * * 1"
   workflow_dispatch:
-permissions: {}
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/update.yml
+      - scripts/upgrade_pins.py
+permissions:
+  contents: none # nothing by default: the job names what it needs
 jobs:
   update:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      issues: write # the report issue: opened, updated in place, closed
     steps:
-      - name: Mint a bot App token
-        id: token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.BOT_APP_ID }}
-          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          token: ${{ steps.token.outputs.token }}
       - name: Set up Python 3.13
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -42,43 +46,62 @@ jobs:
         run: |
           python3 -m pip install --user prek==0.5.5 pyyaml==6.0.3 packaging==26.3
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The pin script's own cases hold
+        run: python3 scripts/upgrade_pins.py --self-test
       - name: Update pre-commit hook revisions
         run: prek update
       - name: Raise the requirements.yml pins
         run: python3 scripts/upgrade_pins.py
-      - name: Open or refresh the pull request
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          APP_SLUG: ${{ steps.token.outputs.app-slug }}
-          BASE: ${{ github.ref_name }}
-          BRANCH: automation/update-pins
-          TITLE: "build(deps): raise pinned linters and collection versions"
+      - name: Say which pins can be raised
+        id: pins
         run: |
-          git add -- .pre-commit-config.yaml requirements.yml
-          if git diff --cached --quiet; then
-            echo "every pin is current; nothing to open"
+          if git diff --quiet -- .pre-commit-config.yaml requirements.yml; then
+            echo "raise=false" >> "$GITHUB_OUTPUT"
+            echo "Every pin is current." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          bot="${APP_SLUG}[bot]"
-          bot_id="$(gh api "users/$bot" --jq .id)"
-          git config user.name "$bot"
-          git config user.email "$bot_id+$bot@users.noreply.github.com"
-          git checkout -B "$BRANCH"
-          git commit --quiet --message "$TITLE"
-          gh auth setup-git
-          git push --force origin "$BRANCH"
-          cat > "$RUNNER_TEMP/body.md" <<'BODY'
-          Automated weekly dependency bump:
+          echo "raise=true" >> "$GITHUB_OUTPUT"
+          {
+            cat <<'BODY'
+          These pins can be raised: the pre-commit hook revisions in `.pre-commit-config.yaml` (`prek update`) and the collection pins
+          in `requirements.yml` (`scripts/upgrade_pins.py`).
 
-          - `prek update` — pre-commit hook `rev:` pins in `.pre-commit-config.yaml`
-          - `scripts/upgrade_pins.py` — Galaxy/git collection pins in `requirements.yml`
+          To raise them, run `prek update` and then `make upgrade` on a branch. Together they apply the change below, and
+          `make upgrade` runs the whole gate (`make conform`). Then open a pull request. This issue is rewritten every week and
+          closed once every pin is current.
 
-          Run `make conform` before merging.
+          ```diff
           BODY
-          number="$(gh pr list --head "$BRANCH" --base "$BASE" --state open \
+            git diff -- .pre-commit-config.yaml requirements.yml
+            echo '```'
+          } > "$RUNNER_TEMP/pins.md"
+          cat "$RUNNER_TEMP/pins.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Open or update the report issue
+        if: github.event_name != 'pull_request' && steps.pins.outputs.raise == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: pins
+          TITLE: Pins can be raised
+        run: |
+          gh label create "$LABEL" --force --color 0E8A16 \
+            --description "Automated report of pins that can be raised" >/dev/null 2>&1 || true
+          number="$(gh issue list --state open --label "$LABEL" --limit 1 \
             --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
-            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+            gh issue edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/pins.md"
           else
-            gh pr create --head "$BRANCH" --base "$BASE" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+            gh issue create --title "$TITLE" --label "$LABEL" --body-file "$RUNNER_TEMP/pins.md"
+          fi
+      - name: Close the report issue when every pin is current
+        if: github.event_name != 'pull_request' && steps.pins.outputs.raise == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: pins
+        run: |
+          number="$(gh issue list --state open --label "$LABEL" --limit 1 \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue close "$number" --comment "Every pin is current."
           fi

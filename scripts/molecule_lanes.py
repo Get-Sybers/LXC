@@ -97,8 +97,10 @@ LIGHT = re.compile(r"(\.md$|^doc/|^changelogs/fragments/|^(AUTHORS|MAINTAINERS)$
 # The rest is said outright, first match first. A file that matches nothing
 # below and that no scenario or template build covers has no rule.
 #
-# Read by a gate job on every pull request that is not documentation only: the
-# job named runs with the file as the pull request has it, and is its test.
+# Run by a job on the pull request that changes them: a gate job, which runs
+# on every pull request that is not documentation only, or a workflow that
+# starts for the file's own path. The job named runs with the file as the pull
+# request has it, and is its test.
 GATE = (
     (".pre-commit-config.yaml", "lint"),
     (".yamllint", "lint"),
@@ -120,6 +122,8 @@ GATE = (
     ("changelogs/changelog.yaml", "ansible"),
     ("scripts/check_pins.py", "ansible"),
     (".github/workflows/version-gate.yml", "lxc-template-pin"),
+    (".github/workflows/update.yml", "update"),
+    ("scripts/upgrade_pins.py", "update"),
 )
 # Nothing runs these: what they say takes effect in git or on GitHub.
 NOTHING_TO_RUN = (
@@ -137,7 +141,6 @@ NOT_RUN = (
     (".github/rulesets/", "takes effect only once it is applied on GitHub, and nothing checks that it was"),
     ("playbooks/", "a play that runs against a Proxmox node: its proof is the run on a live node"),
     ("inventory/", "the site configuration template: only the plays read it, on a node"),
-    ("scripts/upgrade_pins.py", "run only by the weekly Update pins workflow"),
     ("scripts/base_template_checksum.py", "reads a Proxmox node's signed index, so it runs on a node only"),
     ("lychee.toml", "read only by the nightly Links workflow"),
     (".lycheeignore", "read only by the nightly Links workflow"),
@@ -409,6 +412,8 @@ def self_test() -> int:
         ("scripts/molecule_lanes.py", TESTED, both, ["x", "y"]),
         (".yamllint", BY_GATE, [], []),
         (".github/workflows/version-gate.yml", BY_GATE, [], []),
+        (".github/workflows/update.yml", BY_GATE, [], []),
+        ("scripts/upgrade_pins.py", BY_GATE, [], []),
         ("LICENSE", NO_RUN, [], []),
         ("inventory/secrets/.gitignore", NO_RUN, [], []),
         ("playbooks/deploy-x.yml", UNTESTED, [], []),

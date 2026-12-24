@@ -133,6 +133,9 @@ make conform     # the full local gate: lint, pins, boundary, sanity, molecule, 
 make upgrade     # raise every pin to its galaxy.yml ceiling, then re-run conform
 ```
 
+Every Monday the `Update pins` workflow reports the pins that can be raised, the pre-commit hook revisions and the collection pins, in one
+issue with the change as a diff. `prek update` and `make upgrade` on a branch apply it.
+
 ### Testing
 
 Molecule drives every role against a throwaway, digest-pinned Debian 13 container (the `community.docker` driver — a Proxmox node and a
