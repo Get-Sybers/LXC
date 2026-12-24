@@ -22,9 +22,15 @@ The pool, looked up again by every run:
               Followed reference_depth levels from the seed (1: what the seed itself names; 0: to
               the end). GitHub Actions workflows are not read unless scan_workflows is set.
 
-What is new is found by asking GitHub when each repository was last pushed to, a hundred to a request.
-Only what moved is fetched, and what turns out to name something new brings that in with it. GitHub is
-always asked with the token, and at requests_per_minute.
+The web of repositories. Every name goes into one web before anything is fetched for it, and the web is
+what feeds the queue. GitHub is asked about the names, fifty to a request: a repository stands in the web
+once, under the name it goes by, however many texts name it and whatever they call it, and its old names
+are links to it. Of a fork the web notes what it is a fork of. That decides nothing: a fork is mirrored when
+it is in the pool like any other repository, and brings in neither its original nor other forks.
+
+What is new is found by asking GitHub when each repository was last pushed to. Only what moved is fetched,
+and what turns out to name something new brings that in with it. GitHub is always asked with the token,
+and git at requests_per_minute.
 
 Each repository becomes a private GitLab project at mirror/<host>/<owner>/<name> with every branch,
 every tag and the full history. Nothing is ever removed or pruned: an overwritten branch or tag tip is
@@ -39,6 +45,8 @@ Commands (`gitlab-mirror-sync <command>`):
   changes [<day>]     what came in, moved or failed since a day (YYYY-MM-DD, UTC; else since the last run began)
   why <id>            why a repository is in the mirror (D7, upwards)
   dependents <id>     what names a repository (D7, downwards)
+  forks [<id>]        the forks in the pool (or those of one repository), and whether the mirror has the original
+  tiers               how far each tier is, in the order they are fetched
   status [<status>]   repositories by status
   gitconfig           the url.insteadOf lines that point a git client at the mirror
   check               whether GitLab's fetch service answers, and this GitLab has what it needs
@@ -58,6 +66,7 @@ import dataclasses
 import datetime as dt
 import fcntl
 import fnmatch
+import functools
 import hashlib
 import heapq
 import http.client
@@ -77,20 +86,26 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 CONFIG_PATH = Path(os.environ.get("GITLAB_MIRROR_CONFIG", "/etc/gitlab-mirror/config.json"))
 EX_TEMPFAIL = 75
 
-# --- Tiers (ST3): the order a full budget drops repositories in, last first -----------------------
+# --- Tiers (ST3): the order repositories are fetched in, and a full disk leaves them out in, last first ---
 TIER_INCLUDE = 0      # the manual include list
 TIER_OWNED = 0        # repositories the account owns
 TIER_STARRED = 1      # starred by the account
-TIER_OWNED_DEP = 2    # named directly by an owned repository
+TIER_OWNED_DEP = 2    # named by an owned repository
 TIER_FOLLOWED = 3     # owned or starred by an account it follows
-TIER_DEEP = 4         # every other reference
-TIER_NAMES = {0: "owned", 1: "starred", 2: "dependencies of owned", 3: "owned or starred by followed", 4: "other dependencies"}
+TIER_NEEDED = 4       # a dependency of any of these: a submodule, a requirement, an import
+TIER_LINKED = 5       # linked to in the text of one
+TIER_LISTED = 6       # linked to by long lists only
+TIER_NAMES = {0: "owned", 1: "starred", 2: "named by owned", 3: "owned or starred by followed", 4: "dependencies", 5: "links",
+              6: "links only long lists have"}
+# What one repository is to another that names it, and the tier it gets for that. Of several the best counts.
+NAMED = {"needed": TIER_NEEDED, "linked": TIER_LINKED, "listed": TIER_LISTED}
 
 # The counters of a run's report, in its table's order (R3).
 REPORT_COUNTS = ("added", "updated", "unchanged", "failed", "gone", "dead", "skipped", "renamed")
@@ -118,6 +133,7 @@ DEFAULTS = {
     "reference_hosts": [],
     "reference_depth": 1,
     "reference_ignore_sources": [],
+    "long_list": 1000,
     "scan_workflows": False,
     "requests_per_minute": 20,
     "concurrency": 2,
@@ -151,18 +167,27 @@ NESTED_FORGES = {"gitlab.com", "salsa.debian.org", "framagit.org"}
 FORGE_PAGES = {"-", "blob", "tree", "raw", "commit", "commits", "issues", "merge_requests", "wikis", "tags", "releases",
                "blame", "archive", "compare", "branches", "graphs", "network", "pipelines", "badges", "jobs", "uploads"}
 HOST_ALIASES = {"www.github.com": "github.com", "raw.githubusercontent.com": "github.com",
-                "raw.github.com": "github.com", "codeload.github.com": "github.com",
-                "www.gitlab.com": "gitlab.com", "www.bitbucket.org": "bitbucket.org"}
-# First path segments of github.com that are site pages, not accounts.
-GITHUB_RESERVED = {
+                "raw.github.com": "github.com", "codeload.github.com": "github.com", "ssh.github.com": "github.com",
+                "www.gitlab.com": "gitlab.com", "altssh.gitlab.com": "gitlab.com", "www.bitbucket.org": "bitbucket.org",
+                "altssh.bitbucket.org": "bitbucket.org", "bitbucket.com": "bitbucket.org", "git.code.sf.net": "sourceforge.net"}
+# First path segments of a forge that are site pages, not accounts.
+GITLAB_PAGES = {"-", "admin", "api", "assets", "dashboard", "explore", "groups", "help", "import", "jwt", "oauth", "profile",
+                "projects", "public", "search", "snippets", "unsubscribes", "uploads", "users"}
+GITHUB_PAGES = {
     "about", "account", "apps", "blog", "codespaces", "collections", "contact", "customer-stories", "enterprise",
     "events", "explore", "features", "issues", "join", "login", "logout", "marketplace", "new", "notifications",
     "orgs", "organizations", "pricing", "pulls", "readme", "search", "security", "settings", "site", "sponsors",
     "topics", "trending", "users", "watching", "stars", "dashboard", "team", "teams", "copilot", "solutions",
     "resources", "premium-support", "git-guides", "mobile", "signup", "sessions", "password_reset", "assets",
-    "user-attachments", "advisories", "github-copilot", "edu", "nonprofit", "open-source", "partners", "newsroom",
+    "user-attachments", "advisories", "github-copilot", "edu", "nonprofit", "open-source", "partners", "newsroom", "gist",
 }
+PAGES = {**dict.fromkeys(NESTED_FORGES, GITLAB_PAGES), "github.com": GITHUB_PAGES,
+         "bitbucket.org": {"account", "api", "blog", "dashboard", "product", "repo", "site", "support"}}
+# What a SourceForge project has under /p/<project>/ beside its repositories.
+SOURCEFORGE_TOOLS = {"_list", "activity", "blog", "bugs", "discussion", "documentation", "donate", "feature-requests", "mailman",
+                     "news", "patches", "reviews", "stats", "support-requests", "tickets", "wiki"}
 GITHUB_OWNER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,38}$")
+GOPKG_VERSION = re.compile(r"\.v\d+(?:-unstable)?$")
 # Names that are never a public git host: a repository's text must not be able to point the mirror at the LAN.
 PRIVATE_TLDS = {"local", "localdomain", "localhost", "lan", "home", "internal", "intranet", "corp", "private", "arpa",
                 "test", "example", "invalid"}
@@ -191,18 +216,25 @@ def public_host(host: str) -> bool:
 
 
 def canonical(host: str, owner: str, name: str) -> str | None:
-    """host/owner/name lower-cased, or None when it cannot be a repository."""
+    """The one name a repository goes by, however a text writes it: host/owner/name, lower-cased. None when it cannot be
+    a repository."""
     host = HOST_ALIASES.get(host.lower(), host.lower())
-    owner = owner.lower()
-    name = name.lower()
-    if name.endswith(".git"):
-        name = name[:-4]
-    name = name.rstrip(".")
-    if not owner or not name or owner in (".", "..") or name in (".", ".."):
+    owner, name = owner.lower(), name.lower()
+    if len(name) > 500:
         return None
-    if not public_host(host):
+    # A clone URL ends in .git and a wiki's in .wiki.git; a sentence puts a full stop behind either.
+    while name.endswith((".", ".git", ".wiki")):
+        name = name.rstrip(".").removesuffix(".git").removesuffix(".wiki")
+    if host == "gopkg.in":
+        # It hands out what GitHub has: gopkg.in/<owner>/<name>.v3 is github.com/<owner>/<name>.
+        host, name = "github.com", GOPKG_VERSION.sub("", name)
+    if not owner or not name or owner in (".", "..") or name == "..":
         return None
-    if host == "github.com" and (owner in GITHUB_RESERVED or not GITHUB_OWNER.match(owner)):
+    if not public_host(host) or owner in PAGES.get(host, ()):
+        return None
+    if host == "github.com" and not GITHUB_OWNER.match(owner):
+        return None
+    if host == "sourceforge.net" and (owner == "p" or name in SOURCEFORGE_TOOLS):
         return None
     return f"{host}/{owner}/{name}"
 
@@ -218,6 +250,8 @@ def parse_url(text: str, git_context: bool = False) -> str | None:
 def _from_match(m: re.Match, git_context: bool) -> str | None:
     host = HOST_ALIASES.get(m["host"].lower(), m["host"].lower())
     name, rest = m["name"], m["rest"] or ""
+    if name.endswith("--") and m.string[m.end("name"):m.end("name") + 1] == ">":
+        name = name[:-2]    # not part of it: the end of an HTML comment
     if host == "api.github.com":
         # api.github.com/repos/<owner>/<name>
         seg = rest.lstrip("/").split("/", 1)[0].split("?", 1)[0]
@@ -438,13 +472,24 @@ def parse_toml_lock(system: str):
 
 
 def go_module(path: str, repos: set, pkgs: set) -> None:
+    """A Go module or import path: the repository when the path says which, else a name for the package index."""
     parts = path.strip().split("/")
-    if len(parts) >= 3 and parts[0] in ("github.com", "gitlab.com", "bitbucket.org", "codeberg.org"):
-        rid = canonical(parts[0], parts[1], parts[2])
-        if rid:
-            repos.add(rid)
-    elif "." in parts[0]:
+    rid = None
+    if parts[0] in ("github.com", "gitlab.com", "bitbucket.org", "codeberg.org"):
+        rid = canonical(*parts[:3]) if len(parts) > 2 else None
+    elif parts[0] == "gopkg.in" and len(parts) > 1:
+        # gopkg.in/yaml.v3 is github.com/go-yaml/yaml.
+        short = GOPKG_VERSION.sub("", parts[1])
+        rid = canonical("github.com", f"go-{short}", short) if short != parts[1] else canonical(*parts[:3]) if len(parts) > 2 else None
+    elif parts[:2] == ["golang.org", "x"] and len(parts) > 2:
+        # The index only knows Go's own host, which names a repository without an owner. These are the same ones.
+        rid = canonical("github.com", "golang", parts[2])
+    elif parts[:2] == ["google.golang.org", "protobuf"]:
+        rid = "github.com/protocolbuffers/protobuf-go"
+    elif "." in parts[0].strip("."):
         pkgs.add(("GO", path.strip()))
+    if rid:
+        repos.add(rid)
 
 
 def parse_go_mod(text: str, repos: set, pkgs: set) -> None:
@@ -603,6 +648,7 @@ def parse_gitmodules(text: str, repos: set, _pkgs: set, base: str = "") -> None:
 # does not, and those languages' manifests are read instead.
 GO_IMPORT_BLOCK = re.compile(r"^import\s*\((.*?)^\)", re.M | re.S)
 GO_IMPORT_LINE = re.compile(r"""^import\s+(?:[\w.]+\s+)?"([^"\s]+)\"""", re.M)
+GO_OWN_MODULE = re.compile(r"""^module\s+"?([^"\s]+)""", re.M)
 PY_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[\w.]*[ \t]+import\b|import[ \t]+([A-Za-z_][\w., \t]*))", re.M)
 JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\brequire\(\s*|\bimport\(\s*|\bimport\s+)['"]([^'"\s]+)['"]""")
 NPM_NAME = re.compile(r"^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$")
@@ -815,8 +861,15 @@ LATER_COLUMNS = (
     "pulled_push",  # the push the mirror has; when the two differ there is something to fetch
     "checked_at",   # when GitHub was last asked about it; empty: never
     "description",
-    "lfs_missing",  # why the mirror lacks LFS files of it: refused, too-large or failed; empty: it has them all
+    "lfs_missing",  # why the mirror lacks LFS files of it: refused, too-large (and the limit) or failed; empty: it has them all
+    "fork_of",      # the repository it is a fork of, for the record; empty: of none that is there. NULL: not asked yet
+    "begun",        # what was pushed upstream before this came with the last fetch
+    "read_as",      # how what it names was read (NAMES)
 )
+# How names are read. A release that reads them otherwise says so here: what an earlier one wrote down is put in line, and
+# the repositories the mirror has are looked into again (Engine.reread, Engine.read_again).
+NAMES = "2"
+NO_ANSWER = " (no answer; tried again next run)"
 
 
 class State:
@@ -892,6 +945,11 @@ class State:
                "ON CONFLICT (repo, kind, via) DO UPDATE SET last_seen = excluded.last_seen, depth = MIN(depth, excluded.depth)",
                (rid, kind, via, depth, now()))
 
+    def forget(self, rid: str) -> None:
+        """Take out what was never a repository."""
+        for table, column in (("repos", "id"), ("reasons", "repo"), ("edges", "dst")):
+            self.x(f"DELETE FROM {table} WHERE {column} = ?", (rid,))
+
     def update(self, rid: str, **cols) -> None:
         if cols:
             sets = ", ".join(f"{k} = ?" for k in cols)
@@ -910,15 +968,17 @@ class State:
 
 # --- GitHub through the gh CLI (A1, A3) ---------------------------------------------------------------
 class GitHub:
-    """Every GitHub API call goes through `gh api`, with the token, one a second at most. The rate limit headers of
-    each answer are read: below the floor every call waits until the window resets, and a secondary limit's Retry-After
-    is honoured."""
+    """Every GitHub API call goes through `gh api`, with the token, one a second at most, and after a query about many
+    repositories none for as long as GitHub took to answer it. The rate limit headers of each answer are read: below the
+    floor every call waits until the window resets, and a secondary limit's Retry-After is honoured."""
 
     # The token's limit is the account's own, shared with whatever else it does: this much an hour is left to that.
     FLOOR = 1000
     PER_MINUTE = 60
     # Repositories asked about in one GraphQL request, which costs one point of 5,000 an hour whatever their number.
     BATCH = 100
+    # New names in one, of which more is asked: GitHub gives a query up after ten seconds, and a hundred of these take that.
+    NEW = 50
 
     def __init__(self, token: str, config_dir: Path):
         self.pace = Pace(self.PER_MINUTE)
@@ -1016,7 +1076,10 @@ class GitHub:
     def _lookup(self, ids: list[str], fields: str) -> dict[str, dict | None]:
         asked = " ".join(f"r{n}:repository(owner:{json.dumps(rid.split('/')[1])},name:{json.dumps(rid.split('/', 2)[2])}){{{fields}}}"
                          for n, rid in enumerate(ids))
+        started = time.monotonic()
         status, _headers, body = self.api("graphql", {"query": f"query{{{asked}}}"}, server_errors=2)
+        # It worked on that for as long as it took to answer, and gets the same time without a question.
+        self.pace.pause(min(time.monotonic() - started, 30))
         answer = body if isinstance(body, dict) else {}
         data = answer.get("data")
         if status != 200 or not isinstance(data, dict):
@@ -1031,6 +1094,9 @@ class GitHub:
 
 # --- GitLab REST API (A5) ------------------------------------------------------------------------------
 class GitLab:
+    # How often, and every how many seconds, to look whether a project has arrived where it was sent.
+    LOOKS, LOOK_EVERY = 90, 2
+
     def __init__(self, url: str, token: str, ca_file: str):
         self.base = url.rstrip("/") + "/api/v4"
         self.token = token
@@ -1092,7 +1158,8 @@ class GitLab:
         status, body = self.call("GET", f"/projects/{self.enc(path)}?statistics=true")
         if status not in (200, 404):
             raise RuntimeError(f"GitLab answered HTTP {status} about the project {path}: {body}")
-        return body if status == 200 else None
+        # Asked for the path of a project that has moved, GitLab answers with that project. It is not the one at path.
+        return body if status == 200 and body["path_with_namespace"].lower() == path.lower() else None
 
     def create_project(self, path: str, namespace_id: int, description: str):
         leaf = path.rsplit("/", 1)[1]
@@ -1108,9 +1175,27 @@ class GitLab:
             raise RuntimeError(f"cannot create the GitLab project {path}: {body}")
         return body
 
+    def move_project(self, project_id: int, path: str, namespace_id: int, description: str) -> None:
+        """Move a project to another path, with everything that is in it. GitLab redirects the old path."""
+        leaf = path.rsplit("/", 1)[1]
+        status, body = self.call("GET", f"/projects/{project_id}")
+        if status == 200 and body["namespace"]["id"] != namespace_id:
+            status, body = self.call("PUT", f"/projects/{project_id}/transfer", {"namespace": namespace_id})
+            # That was the order; GitLab carries it out in the background.
+            for _look in range(self.LOOKS):
+                if status != 200 or body["namespace"]["id"] == namespace_id:
+                    break
+                time.sleep(self.LOOK_EVERY)
+                status, body = self.call("GET", f"/projects/{project_id}")
+        if status == 200 and body["namespace"]["id"] == namespace_id:
+            status, body = self.call("PUT", f"/projects/{project_id}", {"name": leaf, "path": leaf, "description": description[:2000]})
+        if status != 200 or body["path_with_namespace"] != path:
+            raise RuntimeError(f"cannot move the GitLab project {project_id} to {path}: HTTP {status} {body}"[:600])
+
 
 # --- Package resolution: deps.dev and Ansible Galaxy (D3) ---------------------------------------------
 class DepsDev:
+    SYSTEMS = ("NPM", "PYPI", "GO", "CARGO", "MAVEN", "NUGET", "RUBYGEMS", "GALAXY", "GALAXY-ROLE")
     WORKERS = 4
     PER_MINUTE = 300
 
@@ -1154,7 +1239,7 @@ class DepsDev:
                 if repo:
                     found.add(repo)
                 else:
-                    unresolved.add(f"{system.lower()}:{name}" + (" (no answer; tried again next run)" if repo is None else ""))
+                    unresolved.add(f"{system.lower()}:{name}" + (NO_ANSWER if repo is None else ""))
                     complete = complete and repo is not None
         return found, unresolved, complete
 
@@ -1176,9 +1261,9 @@ class DepsDev:
         if system == "GALAXY-ROLE":
             return self._role(*name.split(".", 1))
         if system == "GO":
-            # An import path may go deeper than its module: golang.org/x/net/http2 is in golang.org/x/net.
-            parts = name.split("/")
-            return next((repo for end in range(len(parts), 1, -1) if (repo := self._package(system, "/".join(parts[:end])))), "")
+            # An import path may go deeper than its module: k8s.io/api/core/v1 is in k8s.io/api. What was found out about
+            # the path above it is remembered, so that it is not asked about again for each package below it.
+            return self._package(system, name) or ("/" in name and self.resolve(system, name.rpartition("/")[0])) or ""
         return self._package(system, name)
 
     def _collection(self, namespace: str, name: str) -> str:
@@ -1210,10 +1295,10 @@ class DepsDev:
                 parts = proj.get("projectKey", {}).get("id", "").split("/", 2)
                 if len(parts) == 3:
                     return canonical(*parts) or ""
-        for link in detail.get("links") or []:
-            if link.get("label") == "SOURCE_REPO":
-                return parse_url(link.get("url", ""), git_context=True) or ""
-        return ""
+        links = {link.get("label"): link.get("url") or "" for link in reversed(detail.get("links") or [])}
+        # Of many a package an index only knows the issue tracker or the home page. One on a forge is the repository's.
+        return (parse_url(links.get("SOURCE_REPO", ""), git_context=True) or parse_url(links.get("ISSUE_TRACKER", ""))
+                or parse_url(links.get("HOMEPAGE", "")) or parse_url(links.get("DOCUMENTATION", "")) or "")
 
 
 # --- GitLab's own fetch ---------------------------------------------------------------------------------
@@ -1254,12 +1339,15 @@ def git(args: list[str], cwd: Path | None, env: dict, timeout: int = 3600) -> st
 
 
 def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: int, max_manifest: int, workflows: bool = False):
-    """Every repository and package the tree at commit names (D1, D2). Reads the local copy only.
+    """What the tree at commit names (D1, D2): the repositories it needs (submodules, manifests, imports), the ones its text
+    links to, and the packages it needs. Reads the local copy only.
     GitHub Actions workflows, and what an action.yml uses, are left out unless workflows is set."""
-    repos: set[str] = set()
+    needed: set[str] = set()
+    linked: set[str] = set()
     pkgs: set[tuple[str, str]] = set()
     modules: set[str] = set()
     own_modules: set[str] = set()
+    own_go: set[str] = set()
     wanted = []
     for entry in git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit], git_dir, env).split("\0"):
         if not entry or "\t" not in entry:
@@ -1279,7 +1367,7 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
         if int(size) <= limit:
             wanted.append((path, sha, parser))
     if not wanted:
-        return repos, pkgs
+        return needed, linked, pkgs
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=git_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as cat:
         for path, sha, parser in wanted:
             cat.stdin.write(sha.encode() + b"\n")
@@ -1292,24 +1380,32 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
             if b"\0" in data[:8000]:
                 continue
             text = data.decode("utf-8", errors="replace")
-            repos |= find_urls(text)
+            linked |= find_urls(text)
             if path == ".gitmodules":
-                parse_gitmodules(text, repos, pkgs, base_url)
+                parse_gitmodules(text, needed, pkgs, base_url)
             elif parser:
+                if parser is parse_go_mod:
+                    own_go.update(GO_OWN_MODULE.findall(text))
                 try:
-                    parser(text, repos, pkgs)
+                    parser(text, needed, pkgs)
                 except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as err:
                     # A manifest with an unexpected shape loses its package names only; its URLs are in already.
                     log(f"{base_url}: {path} not read as a manifest: {err}")
             elif path.endswith(".py"):
                 modules |= python_imports(text)
             elif path.endswith(".go"):
-                go_imports(text, repos, pkgs)
+                go_imports(text, needed, pkgs)
             elif path.endswith(JS_SUFFIXES) and "node_modules/" not in path:
                 js_imports(text, pkgs)
         cat.stdin.close()
     pkgs |= {("PYPI", PY_IMPORT_NAMES.get(m, re.sub(r"[-_.]+", "-", m).lower())) for m in modules - own_modules}
-    return repos, pkgs
+    # Neither is a Go import of a package of its own: nobody has to be asked where that one is.
+    pkgs = {(system, name) for system, name in pkgs
+            if system != "GO" or not any(name == own or name.startswith(f"{own}/") for own in own_go)}
+    own_repos: set[str] = set()
+    for own in own_go:
+        go_module(own, own_repos, set())
+    return needed - own_repos, linked - (needed - own_repos), pkgs
 
 
 @dataclasses.dataclass
@@ -1320,13 +1416,15 @@ class Result:
     canonical: str = ""
     added: bool = False
     changed: bool = False
-    refs: set = dataclasses.field(default_factory=set)
+    needed: set = dataclasses.field(default_factory=set)
+    linked: set = dataclasses.field(default_factory=set)
     unresolved: set = dataclasses.field(default_factory=set)
-    # The commit whose references are in refs. None: they were not looked up; "": not all of them could be.
+    # The commit that names these. None: it was not looked into; "": not all of them could be looked up.
     scanned_commit: str | None = None
     stored_bytes: int = 0
     pulled_push: str | None = None
     lfs_missing: str = ""
+    begun: str = ""
     warning: str = ""
 
 
@@ -1354,37 +1452,53 @@ class Pace:
 
 
 class Queue:
-    """The repositories that are due, the most wanted first. One is in it, or being worked on, only once."""
+    """The repositories that are due, the most wanted first. One is in it, or being worked on, only once, and moves up when
+    it turns out to be more wanted than it was."""
 
     def __init__(self):
         self.heap: list[tuple] = []
-        self.ids: set[str] = set()
+        self.places: dict[str, tuple | None] = {}    # where each one waits. None: it is being worked on
+        self.waiting = 0
 
     def __len__(self) -> int:
-        return len(self.heap)
+        return self.waiting
 
     def add(self, order: tuple, rid: str) -> None:
-        if rid not in self.ids:
-            self.ids.add(rid)
-            heapq.heappush(self.heap, (order, rid))
+        if rid in self.places and (self.places[rid] is None or self.places[rid] <= order):
+            return
+        self.waiting += rid not in self.places
+        self.places[rid] = order
+        heapq.heappush(self.heap, (order, rid))
+
+    def first(self) -> tuple[tuple, str]:
+        while self.places.get(self.heap[0][1]) != self.heap[0][0]:
+            heapq.heappop(self.heap)    # it has moved up since
+        return self.heap[0]
 
     def pop(self) -> tuple[tuple, str]:
-        return heapq.heappop(self.heap)
+        order, rid = self.first()
+        heapq.heappop(self.heap)
+        self.places[rid] = None
+        self.waiting -= 1
+        return order, rid
 
     def put_back(self, order: tuple, rid: str) -> None:
+        self.places[rid] = order
+        self.waiting += 1
         heapq.heappush(self.heap, (order, rid))
 
     def finished(self, rid: str) -> None:
-        self.ids.discard(rid)
+        self.places.pop(rid, None)
 
 
 # --- The engine ----------------------------------------------------------------------------------------
 class Engine:
     # What GitHub is asked about a repository the mirror does not have yet, and about one it has.
-    ASK_NEW = "nameWithOwner pushedAt diskUsage isPrivate description defaultBranchRef{name}"
+    ASK_NEW = "nameWithOwner pushedAt diskUsage isPrivate description isFork parent{nameWithOwner} defaultBranchRef{name}"
     ASK_KNOWN = "nameWithOwner pushedAt"
     THROTTLED = re.compile(r"error: 429|http 429|too many requests|rate limit", re.I)
     LEAVE_ALONE = 900    # seconds a host that says so is not asked for anything
+    SETTLED = 10         # minutes after which a push is sure to be in what a fetch brings
 
     def __init__(self, cfg: dict, dry: bool = False):
         self.cfg = cfg
@@ -1424,6 +1538,8 @@ class Engine:
             entry = seed.setdefault(rid, {"tier": tier, "reasons": [], "columns": {
                 "upstream_kb": item.get("size"), "pushed_at": item.get("pushed_at"), "private": int(bool(item.get("private"))),
                 "default_branch": item.get("default_branch"), "description": item.get("description") or ""}})
+            if not item.get("fork"):
+                entry["columns"]["fork_of"] = ""    # of a fork, a listing does not say what it is a fork of
             entry["tier"] = min(entry["tier"], tier)
             entry["reasons"].append((kind, via))
 
@@ -1487,58 +1603,64 @@ class Engine:
             "SELECT id FROM repos WHERE id LIKE 'github.com/%' AND last_ok IS NOT NULL AND status NOT IN ('renamed', 'excluded') ORDER BY id")
             if row["id"] not in seed]
         self.ask(known, self.ASK_KNOWN)
-        # A push may have come with another default branch.
-        moved = [row["id"] for rid in known if (row := self.state.repo(rid))["pushed_at"] != row["pulled_push"]]
-        self.ask(moved, self.ASK_NEW)
+        # A push may have come with another default branch. And what a fork is a fork of is asked once.
+        rows = [self.state.repo(rid) for rid in known]
+        self.ask([row["id"] for row in rows if self.pushed_since(row) or row["fork_of"] is None], self.ASK_NEW)
+        self.ask([rid for rid in seed if (row := self.state.repo(rid))["last_ok"] and row["fork_of"] is None], self.ASK_NEW)
         due = self.due()
         log(f"github: {len(seed)} repositories in the seed, {len(known)} others asked about; {len(due)} to fetch")
         return due
 
-    def ask(self, ids: list[str], fields: str) -> tuple[set[str], dict[str, str]]:
-        """Ask GitHub about these repositories and record the answers. Returns the ones to go on with, and the new
-        name of each that was renamed."""
-        there: set[str] = set()
-        renamed: dict[str, str] = {}
-        for start in range(0, len(ids), GitHub.BATCH):
-            chunk = ids[start:start + GitHub.BATCH]
-            answers = self.gh.lookup(chunk, fields)
-            with self.state.transaction():
-                for rid in chunk:
-                    self._answered(rid, rid in answers, answers.get(rid), there, renamed)
-        return there, renamed
+    def ask(self, ids: list[str], fields: str) -> list[tuple[tuple, str]]:
+        """Ask GitHub about these repositories and enter the answers. Returns what is to be fetched because of them."""
+        found = []
+        size = GitHub.BATCH if fields == self.ASK_KNOWN else GitHub.NEW
+        for start in range(0, len(ids), size):
+            chunk = ids[start:start + size]
+            found += self.learn(chunk, self.gh.lookup(chunk, fields))
+        return found
 
-    def _answered(self, rid: str, answered: bool, item: dict | None, there: set, renamed: dict) -> None:
+    def learn(self, ids: list[str], answers: dict[str, dict | None]) -> list[tuple[tuple, str]]:
+        with self.state.transaction():
+            return [due for rid in ids for due in self._learn(rid, rid in answers, answers.get(rid))]
+
+    def _learn(self, rid: str, answered: bool, item: dict | None) -> list[tuple[tuple, str]]:
+        """Enter what GitHub says about one name: the repository is there, goes by another name, or is not there."""
         row = self.state.repo(rid)
-        back = {"status": "current" if row["project_id"] else "pending"} if row["status"] in ("upstream-gone", "access-lost") else {}
         if not answered:
             # Not readable this way (an organisation that refuses the token's kind): the fetch will tell.
-            self.state.update(rid, checked_at=now(), **back)
-            there.add(rid)
-            return
+            self.state.update(rid, checked_at=now(), fork_of=row["fork_of"] or "", **self.back(row))
+            return self.due(rid)
         if item is None:
-            self.record(Result(rid, self.classify_missing(row), error="GitHub knows no repository of that name"))
             self.state.update(rid, checked_at=now())
-            return
+            return self.record(Result(rid, self.classify_missing(row), error="GitHub knows no repository of that name"))
         columns = {"pushed_at": item.get("pushedAt"), "checked_at": now()}
         if "diskUsage" in item:
+            parent = (item.get("parent") or {}).get("nameWithOwner") or ""
             columns |= {"upstream_kb": item.get("diskUsage"), "private": int(bool(item.get("isPrivate"))),
                         "description": item.get("description") or "",
-                        "default_branch": (item.get("defaultBranchRef") or {}).get("name")}
+                        "default_branch": (item.get("defaultBranchRef") or {}).get("name"),
+                        "fork_of": parent and canonical("github.com", *parent.split("/", 1)) or ""}
         name = canonical("github.com", *item["nameWithOwner"].split("/", 1))
         if name and name != rid:
             self.record(Result(rid, "renamed", canonical=name))
-            self.state.update(name, **columns)
-            renamed[rid] = name
-            return
-        self.state.update(rid, **columns, **back)
-        there.add(rid)
+            rid, row = name, self.state.repo(name)
+        self.state.update(rid, **columns, **self.back(row))
+        return self.due(rid)
 
-    def due(self) -> list[tuple[tuple, str]]:
-        """Every repository there is something to do about, with its place in the order."""
-        room = self.room()
-        long_ago = ago(days=float(self.cfg["deps_cache_days"]))
+    @staticmethod
+    def back(row) -> dict:
+        """What changes for one that was gone, now that it is there."""
+        return {"status": "current" if row["project_id"] else "pending"} if row["status"] in ("upstream-gone", "access-lost") else {}
+
+    def due(self, rid: str = "") -> list[tuple[tuple, str]]:
+        """Every repository there is something to do about, or this one if there is, with its place in the order."""
+        room = functools.cache(self.room)
+        long_ago, lately = ago(days=float(self.cfg["deps_cache_days"])), ago(days=1)
         return [(self.place(row), row["id"])
-                for row in self.state.q("SELECT * FROM repos WHERE status NOT IN ('renamed', 'excluded')") if self.is_due(row, room, long_ago)]
+                for row in self.state.q("SELECT * FROM repos WHERE status NOT IN ('renamed', 'excluded')" + (" AND id = ?" if rid else ""),
+                                        (rid,) if rid else ())
+                if self.is_due(row, room, long_ago, lately)]
 
     @staticmethod
     def place(row) -> tuple:
@@ -1547,7 +1669,13 @@ class Engine:
         One GitHub was never asked about comes before the others of its kind: asking is how its size is learned."""
         return row["tier"], row["depth"], int(row["upstream_kb"] or 0) if row["checked_at"] else -1
 
-    def is_due(self, row, room: float, long_ago: str) -> bool:
+    @staticmethod
+    def pushed_since(row) -> bool:
+        """Whether the mirror lacks a push GitHub tells of. One made before the last fetch began came with that fetch, even
+        when GitHub was last asked before it: a long run goes by listings that are days old."""
+        return row["pushed_at"] != row["pulled_push"] and not (row["pulled_push"] or "~") < (row["pushed_at"] or "") <= (row["begun"] or "")
+
+    def is_due(self, row, room: Callable[[], float], long_ago: str, lately: str) -> bool:
         limit = int(self.cfg["reference_depth"])
         github = row["id"].startswith("github.com/")
         if row["status"] in ("upstream-gone", "access-lost"):
@@ -1556,17 +1684,25 @@ class Engine:
         if not row["last_ok"]:
             if limit and row["depth"] > limit:
                 return False
-            return not row["status"].startswith("skipped") or not self.fits(row["id"], int(row["upstream_kb"] or 0) * 1024, room)
-        if row["fail_runs"] or not (github and row["pushed_at"]):
-            return True    # it failed last time, or only a fetch tells whether it changed
+            return not row["status"].startswith("skipped") or not self.fits(row["id"], int(row["upstream_kb"] or 0) * 1024, room())
+        if row["fail_runs"]:
+            return True
+        if not (github and row["pushed_at"]):
+            # Only a fetch tells whether it changed. A run that goes on where one was cut off does not do that again.
+            return row["last_ok"] < lately
         # A push the mirror does not have, LFS files it lacks, or names that were never looked up to the end: an index
         # was down, or the repository has only now joined the seed.
-        return row["pushed_at"] != row["pulled_push"] or self.lfs_again(row) or self.follows(row) and not row["scanned_commit"]
+        return self.pushed_since(row) or self.lfs_again(row) or self.follows(row) and not row["scanned_commit"]
 
     def lfs_again(self, row) -> bool:
-        """Whether to ask again for the LFS files the mirror lacks. GitHub's refusal of the token stands until it is
-        allowed to be asked without."""
-        return bool(self.cfg["lfs"] and row["lfs_missing"] and (row["lfs_missing"] != "refused" or self.cfg["lfs_without_token"]))
+        """Whether to ask again for the LFS files the mirror lacks. Not where the answer would be the same: GitHub refuses
+        the token until it is allowed to be asked without, and files over the limit stay out until that is raised."""
+        why, _sep, limit = (row["lfs_missing"] or "").partition(" ")
+        if not self.cfg["lfs"] or not why:
+            return False
+        if why == "too-large":
+            return not self.cfg["lfs_max_gb"] or float(self.cfg["lfs_max_gb"]) > float(limit or 0)
+        return why != "refused" or bool(self.cfg["lfs_without_token"])
 
     # One repository ---------------------------------------------------------------------------------
     def pace(self, host: str) -> Pace:
@@ -1607,8 +1743,10 @@ class Engine:
         row = self.state.repo(rid)
         host = rid.split("/", 1)[0]
         url = upstream_url(rid)
-        project_id = row["project_id"]
         path = row["gitlab_path"] or gitlab_path(self.cfg["group"], rid)
+        if not row["project_id"] and self.take_over(rid, path):
+            row = self.state.repo(rid)
+        project_id = row["project_id"]
         if not project_id:
             if host != "github.com":
                 # A link to another host is often dead: a project is made only for one that can be read.
@@ -1619,6 +1757,7 @@ class Engine:
             project_id = self.ensure_project(path, rid, row["description"] or "")["id"]
             self.state.update(rid, gitlab_path=path, project_id=project_id)
         self.pace(host).turn()
+        begun = ago(minutes=self.SETTLED)
         answer = self.fetcher.ask("fetch", project_id=project_id, url=url,
                                   default_branch=row["default_branch"] if host == "github.com" else None,
                                   backup_skip_branches=self.cfg["backup_skip_branches"],
@@ -1631,11 +1770,13 @@ class Engine:
                 self.state.update(rid, project_id=None, last_ok=None, scanned_commit=None)
                 raise RuntimeError("its project was deleted in GitLab")
             return self.not_fetched(rid, row, answer.get("error") or "GitLab gave no reason")
-        done = Result(rid, "current", pulled_push=row["pushed_at"], added=not row["last_ok"], changed=answer["moved"] > 0,
+        done = Result(rid, "current", pulled_push=row["pushed_at"], added=not row["last_ok"], changed=answer["moved"] > 0, begun=begun,
                       stored_bytes=answer["bytes"], lfs_missing=answer["lfs"], warning="; ".join(answer["warnings"]))
+        if answer["lfs"] == "too-large":
+            done.lfs_missing += f" {self.cfg['lfs_max_gb']}"
         if answer["empty"]:
             done.warning = "the upstream repository is empty"
-        self.names(done, row, path, url, answer["default_branch"], answer["commit"])
+        self.names(done, row, path, url, answer["commit"])
         if glob_match(rid, self.cfg["release_include"]) and host == "github.com":
             self.releases(rid, project_id)
         return done
@@ -1668,17 +1809,48 @@ class Engine:
         if project:
             return project
         namespace = self.gl.group(path.rsplit("/", 1)[0], self.groups, self.group_lock)
-        return self.gl.create_project(path, namespace, f"Read-only mirror of {upstream_url(rid)}. {without_wiki_links(description)}")
+        return self.gl.create_project(path, namespace, self.about(rid, description))
 
-    def names(self, done: Result, row, path: str, url: str, branch: str, commit: str) -> None:
+    @staticmethod
+    def about(rid: str, description: str) -> str:
+        return f"Read-only mirror of {upstream_url(rid)}. {without_wiki_links(description)}"
+
+    def take_over(self, rid: str, path: str) -> bool:
+        """Have the project of a repository that was mirrored under another name move to the name it goes by now, with the
+        history it has. A new one beside it would fetch all of that a second time, and both would be kept."""
+        old = self.state.q("SELECT repos.* FROM redirects JOIN repos ON repos.id = redirects.alias "
+                           "WHERE redirects.canonical = ? AND repos.project_id IS NOT NULL ORDER BY repos.last_ok DESC LIMIT 1", (rid,))
+        if not old:
+            return False
+        row, new = old[0], self.state.repo(rid)
+        try:
+            self.gl.move_project(row["project_id"], path, self.gl.group(path.rsplit("/", 1)[0], self.groups, self.group_lock),
+                                 self.about(rid, new["description"] or ""))
+        except RuntimeError as err:
+            self.warn(f"{row['id']} goes by {rid} now and is fetched anew under that name: {err}")
+            return False
+        has = ("project_id", "last_ok", "pulled_push", "begun", "scanned_commit", "read_as", "stored_bytes", "lfs_missing")
+        with self.state.transaction():
+            self.state.update(rid, status="current", gitlab_path=path, **{column: row[column] for column in has})
+            self.state.update(row["id"], **dict.fromkeys(has) | {"stored_bytes": 0, "gitlab_path": None})
+            for table, column in (("edges", "src"), ("unresolved", "src"), ("releases", "repo")):
+                self.state.x(f"UPDATE OR REPLACE {table} SET {column} = ? WHERE {column} = ?", (rid, row["id"]))
+        log(f"{rid}: took over the project of {row['id']}")
+        return True
+
+    def names(self, done: Result, row, path: str, url: str, commit: str) -> None:
         """Look up what the repository names at its default branch (D1), when it is near enough to the seed and that
-        branch moved since the last look. The files are read from GitLab: the tip only, and no file too large to be
-        looked into."""
+        branch moved since the last look."""
         if not self.follows(row):
             return
-        if not commit or commit == row["scanned_commit"]:
+        if not commit or commit == row["scanned_commit"] and row["read_as"] == NAMES:
             done.scanned_commit = commit or "none"
             return
+        self.read(done, path, url, commit)
+
+    def read(self, done: Result, path: str, url: str, commit: str) -> None:
+        """Look up what a commit names. The files are read from GitLab: that commit only, and no file too large to be
+        looked into."""
         env = self.git_env()
         git_dir = self.work / hashlib.sha256(done.rid.encode()).hexdigest()[:20]
         shutil.rmtree(git_dir, ignore_errors=True)
@@ -1687,14 +1859,33 @@ class Engine:
             git(["init", "--bare", "--quiet", f"--object-format={'sha256' if len(commit) == 64 else 'sha1'}", str(git_dir)], None, env)
             git(["remote", "add", "mirror", f"{self.cfg['gitlab_url'].rstrip('/')}/{path}.git"], git_dir, env)
             git(["fetch", "--quiet", "--no-tags", "--depth=1", f"--filter=blob:limit={int(self.cfg['max_manifest_kb'])}k", "mirror",
-                 f"+refs/heads/{branch}:refs/heads/tip"], git_dir, env)
-            refs, pkgs = scan_tree(git_dir, env, "refs/heads/tip", url, int(self.cfg["max_scan_file_kb"]) * 1024,
-                                   int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
+                 f"+{commit}:refs/heads/tip"], git_dir, env)
+            needed, linked, pkgs = scan_tree(git_dir, env, "refs/heads/tip", url, int(self.cfg["max_scan_file_kb"]) * 1024,
+                                             int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
         finally:
             shutil.rmtree(git_dir, ignore_errors=True)
         found, done.unresolved, complete = self.deps.resolve_all(pkgs)
-        done.refs = (refs | found) - {done.rid}
+        done.needed = (needed | found) - {done.rid}
+        done.linked = linked - done.needed - {done.rid}
         done.scanned_commit = commit if complete else ""
+
+    def unread(self) -> list[str]:
+        """The repositories an earlier release looked into, the most wanted first."""
+        return [row["id"] for row in self.state.q("SELECT * FROM repos WHERE last_ok IS NOT NULL AND scanned_commit IS NOT NULL "
+                                                  "AND read_as IS NOT ? ORDER BY tier, depth, upstream_kb", (NAMES,)) if self.follows(row)]
+
+    def read_again(self, rid: str) -> Result | None:
+        """Look into a repository once more, at the commit that was looked into before. That is in GitLab: nothing is fetched
+        for it, and the package names that led somewhere are remembered."""
+        row = self.state.repo(rid)
+        done = Result(rid, "current", scanned_commit="none")
+        try:
+            if row["scanned_commit"] != "none":
+                self.read(done, row["gitlab_path"], upstream_url(rid), row["scanned_commit"])
+        except Exception as err:  # noqa: BLE001 - whatever is wrong with one repository, the run goes on
+            log(f"{rid}: not looked into again: {err}")
+            return None
+        return done
 
     def git_env(self) -> dict:
         """For reading from GitLab, the only host this program runs git against. It gets no token for GitHub."""
@@ -1765,30 +1956,18 @@ class Engine:
             raise RunError(f"storage: only {human(disk.free)} left on {self.cfg['storage_path']}; stopping before the disk fills")
 
     # The run (W1) ------------------------------------------------------------------------------------
-    def tier_of_child(self, parent_tier: int, parent_depth: int) -> int:
-        return TIER_OWNED_DEP if parent_tier == TIER_OWNED and parent_depth == 0 else TIER_DEEP
+    @staticmethod
+    def tier_of(row, kind: str) -> int:
+        """The tier of what a repository names. What yours name comes before everything of others; beyond the seed, nothing
+        is wanted more than what names it."""
+        if row["tier"] == TIER_OWNED and row["depth"] == 0:
+            return TIER_OWNED_DEP
+        return max(NAMED[kind], row["tier"])
 
     def unasked(self, row) -> bool:
-        """Whether GitHub is to be asked about a repository before GitLab is told to fetch it."""
-        return row["id"].startswith("github.com/") and (not row["checked_at"] or row["status"] == "upstream-gone" and not row["last_ok"])
-
-    def ask_ahead(self, queue: Queue, order: tuple, rid: str) -> None:
-        """Ask GitHub about this repository and up to 99 others that wait behind it and were never asked about."""
-        batch, others = [(order, rid)], []
-        while queue and len(batch) < GitHub.BATCH and len(others) < GitHub.BATCH:
-            item = queue.pop()
-            row = self.state.repo(item[1])
-            (batch if row is not None and self.unasked(row) else others).append(item)
-        for item in others:
-            queue.put_back(*item)
-        there, renamed = self.ask([waiting for _order, waiting in batch], self.ASK_NEW)
-        for _order, waiting in batch:
-            if waiting in there:
-                queue.put_back(self.place(self.state.repo(waiting)), waiting)
-            else:
-                queue.finished(waiting)
-            if waiting in renamed:
-                queue.add(self.place(self.state.repo(renamed[waiting])), renamed[waiting])
+        """Whether GitHub is to be asked about a name before anything is fetched for it."""
+        return (row["id"].startswith("github.com/") and not row["last_ok"]
+                and (not row["checked_at"] or row["fork_of"] is None or row["status"] == "upstream-gone"))
 
     def next(self, queue: Queue, large_running: bool) -> tuple[str, bool] | None:
         """The next repository to fetch, and whether it is a large one: of those one is fetched at a time."""
@@ -1802,8 +1981,6 @@ class Engine:
             elif glob_match(rid, self.cfg["exclude"]):
                 self.state.update(rid, status="excluded")
                 queue.finished(rid)
-            elif self.unasked(row):
-                self.ask_ahead(queue, order, rid)
             elif not row["last_ok"] and (skip := self.fits(rid, int(row["upstream_kb"] or 0) * 1024)):
                 self.record(Result(rid, skip, error=f"{human(int(row['upstream_kb'] or 0) * 1024)} as GitHub reports it"))
                 queue.finished(rid)
@@ -1817,26 +1994,58 @@ class Engine:
             queue.put_back(order, rid)
         return chosen
 
-    def process(self, queue: Queue) -> None:
-        """Have everything in the queue fetched, the most wanted first, and with it what each repository turns out to
-        name that the mirror does not have."""
+    def process(self, due: list[tuple[tuple, str]], whole: bool = True) -> None:
+        """Have everything that is due fetched, the most wanted first, and with it what each repository turns out to name
+        that the mirror does not have. A name goes through the web on its way: GitHub is asked about it, fifty at a time
+        while fetches run, and only a repository that is there, under its own name and for itself, is queued."""
         workers = max(int(self.cfg["concurrency"]), 1)
-        running: dict[Future, tuple[str, bool]] = {}
-        pool = ThreadPoolExecutor(max_workers=workers)
+        web, queue = Queue(), Queue()
+        fetching: dict[Future, tuple[str, bool]] = {}
+        aside: dict[Future, Callable[[object], None]] = {}
+
+        def take(found: list[tuple[tuple, str]], answered: Iterable[str] = ()) -> None:
+            for order, rid in found:
+                # Whatever the answer was, no name is asked about twice in a row.
+                (web if rid not in answered and self.unasked(self.state.repo(rid)) else queue).add(order, rid)
+
+        def enter(ids: list[str], answers: dict[str, dict | None]) -> None:
+            for rid in ids:
+                web.finished(rid)
+            take(self.learn(ids, answers), answered=ids)
+        # Two more than fetch: one asks GitHub, one looks again into what an earlier release looked into.
+        pool = ThreadPoolExecutor(max_workers=workers + 2)
         try:
+            take(due)
+            asking = reading = None
+            unread = self.unread() if whole else []
             while True:
-                while len(running) < workers and (chosen := self.next(queue, any(large for _rid, large in running.values()))):
+                while len(fetching) < workers and (chosen := self.next(queue, any(large for _rid, large in fetching.values()))):
                     self.disk_check()
-                    running[pool.submit(self.mirror_one, chosen[0])] = chosen
-                if not running:
+                    fetching[pool.submit(self.mirror_one, chosen[0])] = chosen
+                if (asking is None or asking.done()) and self.worth_asking(web, queue, len(fetching) < workers):
+                    ids = [web.pop()[1] for _name in range(min(len(web), GitHub.NEW))]
+                    asking = pool.submit(self.gh.lookup, ids, self.ASK_NEW)
+                    aside[asking] = functools.partial(enter, ids)
+                if unread and (reading is None or reading.done()):
+                    reading = pool.submit(self.read_again, unread.pop(0))
+                    aside[reading] = lambda done: take(self.entered(done) if done else [])
+                if not fetching and not aside:
                     return
-                for done in wait(running, return_when=FIRST_COMPLETED).done:
-                    queue.finished(running.pop(done)[0])
-                    for order, rid in self.record(done.result()):
-                        queue.add(order, rid)
+                for done in wait([*fetching, *aside], return_when=FIRST_COMPLETED).done:
+                    if done in aside:
+                        aside.pop(done)(done.result())
+                    else:
+                        queue.finished(fetching.pop(done)[0])
+                        take(self.record(done.result()))
         finally:
             # On a failure nothing that is still running is waited for: the unit's end takes it along.
             pool.shutdown(wait=False, cancel_futures=True)
+
+    @staticmethod
+    def worth_asking(web: Queue, queue: Queue, idle: bool) -> bool:
+        """GitHub is asked about fifty names as soon as there are that many, and about fewer when one of them would come
+        before what waits to be fetched, or nothing does."""
+        return len(web) >= GitHub.NEW or bool(web) and (idle or not queue or web.first() < queue.first())
 
     def note(self, rid: str, what: str, detail: str = "") -> None:
         self.stats[what] += 1
@@ -1844,7 +2053,7 @@ class Engine:
         log(f"{rid}: {what}" + (f" ({detail})" if detail else ""))
 
     def why(self, rid: str) -> str:
-        rows = self.state.q("SELECT kind, via FROM reasons WHERE repo = ? ORDER BY depth, kind LIMIT 1", (rid,))
+        rows = self.state.q("SELECT kind, via FROM reasons WHERE repo = ? ORDER BY depth, kind = 'listed', kind = 'linked', kind LIMIT 1", (rid,))
         return f"{rows[0]['kind']} by {rows[0]['via']}" if rows else ""
 
     def record(self, res: Result) -> list[tuple[tuple, str]]:
@@ -1862,7 +2071,8 @@ class Engine:
             for reason in self.state.q("SELECT kind, via, depth FROM reasons WHERE repo = ?", (res.rid,)):
                 self.state.reason(res.canonical, reason["kind"], reason["via"], reason["depth"])
             self.note(res.rid, "renamed", f"now {res.canonical}")
-            return [(self.place(self.state.repo(res.canonical)), res.canonical)]
+            # Often enough the mirror has it already, under the name it goes by.
+            return self.due(res.canonical)
         if res.status == "failing":
             self.state.update(res.rid, fail_runs=row["fail_runs"] + 1, last_error=res.error, last_attempt=stamp,
                               status="failing" if row["fail_runs"] + 1 >= int(self.cfg["failing_after_runs"]) or not row["last_ok"] else row["status"])
@@ -1878,40 +2088,75 @@ class Engine:
                 self.note(res.rid, what, res.error)
             return []
         self.state.update(res.rid, status="current", fail_runs=0, last_error=res.warning or None, last_ok=stamp, last_attempt=stamp,
-                          stored_bytes=res.stored_bytes, pulled_push=res.pulled_push, lfs_missing=res.lfs_missing or None)
+                          stored_bytes=res.stored_bytes, pulled_push=res.pulled_push, begun=res.begun, lfs_missing=res.lfs_missing or None)
         if res.warning and res.warning != row["last_error"]:
             self.warnings.append(f"{res.rid}: {res.warning}")
         if res.added or res.changed:
             self.note(res.rid, "added" if res.added else "updated", self.why(res.rid) if res.added else "")
         else:
             self.stats["unchanged"] += 1
-        found = self._named(res, row, stamp) if res.refs or res.unresolved else []
+        found = self._named(res, row, stamp) if res.needed or res.linked or res.unresolved else []
         # Last: a run cut off before this looks the repository's references up again instead of losing them.
         if res.scanned_commit is not None:
-            self.state.update(res.rid, scanned_commit=res.scanned_commit or None)
+            self.state.update(res.rid, scanned_commit=res.scanned_commit or None, read_as=NAMES)
         return found
 
+    def entered(self, done: Result) -> list[tuple[tuple, str]]:
+        """Enter what a repository names that was only looked into again."""
+        with self.state.transaction():
+            row = self.state.repo(done.rid)
+            if row["read_as"] == NAMES:
+                return []    # it was fetched meanwhile, and looked into then
+            found = self._named(done, row, now())
+            if done.scanned_commit:
+                self.state.update(done.rid, read_as=NAMES)
+            return found
+
     def _named(self, res: Result, row, stamp: str) -> list[tuple[tuple, str]]:
-        """Add what a repository names to the pool. Returns what the mirror does not have yet."""
+        """Enter what a repository names. Returns what the mirror does not have yet."""
         found = []
         unresolved = set(res.unresolved)
         self.state.x("DELETE FROM edges WHERE src = ?", (res.rid,))
-        for ref in sorted({self.state.resolve_alias(ref) for ref in res.refs} - {res.rid}):
-            if self.cfg["reference_hosts"] and ref.split("/", 1)[0] not in self.cfg["reference_hosts"]:
-                unresolved.add(f"host not followed: {ref}")
-                continue
-            tier, depth = self.tier_of_child(row["tier"], row["depth"]), row["depth"] + 1
-            self.state.x("INSERT OR IGNORE INTO edges (src, dst, kind) VALUES (?, ?, 'reference')", (res.rid, ref))
-            self.state.add_repo(ref, tier, depth)
-            self.state.reason(ref, "referenced", res.rid, depth)
-            target = self.state.repo(ref)
-            if target["status"] == "pending" and not target["last_ok"]:
-                found.append((self.place(target), ref))
+        long_list = int(self.cfg["long_list"])
+        entered = {res.rid}
+        for names, kind in ((res.needed, "needed"), (res.linked, "listed" if 0 < long_list < len(res.linked) else "linked")):
+            tier, depth = self.tier_of(row, kind), row["depth"] + 1
+            for ref in sorted({self.state.resolve_alias(ref) for ref in names} - entered):
+                entered.add(ref)
+                if self.cfg["reference_hosts"] and ref.split("/", 1)[0] not in self.cfg["reference_hosts"]:
+                    unresolved.add(f"host not followed: {ref}")
+                    continue
+                self.state.x("INSERT OR IGNORE INTO edges (src, dst, kind) VALUES (?, ?, ?)", (res.rid, ref, kind))
+                self.state.x("DELETE FROM reasons WHERE repo = ? AND via = ? AND kind IN ('referenced', 'needed', 'linked', 'listed') AND kind <> ?",
+                             (ref, res.rid, kind))
+                self.state.add_repo(ref, tier, depth)
+                self.state.reason(ref, kind, res.rid, depth)
+                target = self.state.repo(ref)
+                if target["status"] == "pending" and not target["last_ok"]:
+                    found += self.due(ref)
         for ref in unresolved:
             self.state.x("INSERT INTO unresolved (src, ref, first_seen, last_seen) VALUES (?, ?, ?, ?) "
                          "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (res.rid, ref, stamp, stamp))
         self.state.x("DELETE FROM unresolved WHERE src = ? AND last_seen < ?", (res.rid, stamp))
         return found
+
+    # What an earlier release wrote down -----------------------------------------------------------------------
+    def reread(self) -> None:
+        """Put what an earlier release wrote down in line with this one, once: the web is not to go on with two names for one
+        repository, or with a page for one. What the pool names waits in the last tier until what names it has been
+        looked into again, which tells a dependency from a link."""
+        if self.state.fact("names") == NAMES:
+            return
+        with self.state.transaction():
+            for row in self.state.q("SELECT id FROM repos WHERE last_ok IS NULL AND status <> 'renamed'"):
+                name = canonical(*row["id"].split("/", 2))
+                if not name:
+                    self.state.forget(row["id"])
+                elif name != row["id"]:
+                    self.record(Result(row["id"], "renamed", canonical=name))
+            self.state.x("UPDATE repos SET tier = ? WHERE tier = ? AND depth > 0", (TIER_LISTED, TIER_NEEDED))
+            self.state.x("DELETE FROM pkgcache WHERE repo = '' OR repo LIKE 'gopkg.in/%'")
+            self.state.set_fact("names", NAMES)
 
     def run(self, only: str | None = None) -> int:
         started = now()
@@ -1925,16 +2170,14 @@ class Engine:
             shutil.rmtree(self.work, ignore_errors=True)    # what a run that was killed left behind
             self.work.mkdir()
             self.unhealthy = self.healthy_gitlab()
-            queue = Queue()
+            self.reread()
             if only:
                 rid = self.state.resolve_alias(only.lower())
                 self.state.add_repo(rid, TIER_INCLUDE, 0)
                 self.state.reason(rid, "manual", "gitlab-mirror-sync repo", 0)
-                queue.add((TIER_INCLUDE, 0, 0), rid)
+                self.process([((TIER_INCLUDE, 0, 0), rid)], whole=False)
             else:
-                for order, rid in self.refresh():
-                    queue.add(order, rid)
-            self.process(queue)
+                self.process(self.refresh())
             ok = True
         except RunError as err:
             error = str(err)
@@ -1960,8 +2203,6 @@ class Engine:
         """Say what the run did: in the journal, and in the reports project."""
         expiring = self.expiry_warning()
         counts = {r["status"]: r["n"] for r in self.state.q("SELECT status, COUNT(*) AS n FROM repos GROUP BY status")}
-        tiers = self.state.q("SELECT tier, COUNT(*) AS n, COALESCE(SUM(stored_bytes), 0) AS bytes FROM repos "
-                             "WHERE last_ok IS NOT NULL GROUP BY tier ORDER BY tier")
         unresolved = self.state.q("SELECT COUNT(DISTINCT ref) AS n FROM unresolved")[0]["n"]
         disk = shutil.disk_usage(self.cfg["storage_path"])
         lines = [
@@ -1974,8 +2215,7 @@ class Engine:
             f"- Stored: {human(after)} (this run: {human(after - before)})",
             f"- Budget: {budget_text(self.cfg)}; disk free: {human(disk.free)} of {human(disk.total)}",
             *self.lfs_lines(),
-            "", "| Tier | Repositories | Stored |", "| --- | --- | --- |",
-            *[f"| {TIER_NAMES.get(r['tier'], r['tier'])} | {r['n']} | {human(r['bytes'])} |" for r in tiers],
+            "", *tier_lines(self.state),
             "", "## Repositories by status", "", "| Status | Count |", "| --- | --- |",
             *[f"| {s} | {counts.get(s, 0)} |" for s in STATUSES],
             "", "## GitHub", "",
@@ -2005,8 +2245,8 @@ class Engine:
         said = {"refused": "GitHub refuses the token their LFS files (lxc_gitlab_mirror_lfs_without_token)",
                 "too-large": f"their LFS files are over {self.cfg['lfs_max_gb']} GB (lxc_gitlab_mirror_lfs_max_gb)",
                 "failed": "fetching their LFS files went wrong; the next run tries again"}
-        return [f"- Without their LFS files: {r['n']} repositories, {said[r['lfs_missing']]}" for r in self.state.q(
-            "SELECT lfs_missing, COUNT(*) AS n FROM repos WHERE lfs_missing <> '' GROUP BY lfs_missing ORDER BY lfs_missing")]
+        kinds = [r["lfs_missing"].split()[0] for r in self.state.q("SELECT lfs_missing FROM repos WHERE lfs_missing <> ''")]
+        return [f"- Without their LFS files: {kinds.count(kind)} repositories, {said[kind]}" for kind in sorted(set(kinds))]
 
     def expiry_warning(self) -> str:
         if not self.gh.token_expiry:
@@ -2027,7 +2267,7 @@ class Engine:
             # The failure notification is an issue here: GitLab mails it to the group's members.
             self.gl.call("PUT", f"/projects/{pid}", {"issues_access_level": "private"})
         files = {"latest.md": text, f"reports/{started[:10]}.md": text, "unresolved.txt": self.unresolved_text(),
-                 "gitconfig": gitconfig_lines(self.cfg, self.state)}
+                 "forks.txt": forks_text(self.state), "gitconfig": gitconfig_lines(self.cfg, self.state)}
         actions = []
         for name, content in files.items():
             status = self.gl.call("GET", f"/projects/{pid}/repository/files/{GitLab.enc(name)}?ref=main")[0]
@@ -2072,7 +2312,7 @@ def changes(state: State, since: str, most: int) -> list[str]:
     wrong. Of each kind, that many at most."""
     lines = []
     for what, title in (("failed", "Not fetched, tried again by the next run"), ("added", "Added"), ("updated", "Updated"),
-                        ("renamed", "Renamed upstream"), ("gone", "Gone upstream, kept here"), ("skipped", "Skipped"),
+                        ("renamed", "Go by another name"), ("gone", "Gone upstream, kept here"), ("skipped", "Skipped"),
                         ("dead", "Named, but no repository is there")):
         count = state.q("SELECT COUNT(*) AS n FROM events WHERE what = ? AND at >= ?", (what, since))[0]["n"]
         if count:
@@ -2082,6 +2322,22 @@ def changes(state: State, since: str, most: int) -> list[str]:
             if count > most:
                 lines.append(f"- … and {count - most} more: gitlab-mirror-sync changes {since[:10]}")
     return lines
+
+
+def tier_lines(state: State) -> list[str]:
+    """How far each tier is, in the order they are fetched."""
+    rows = state.q("SELECT tier, SUM(last_ok IS NOT NULL) AS mirrored, SUM(status = 'pending') AS waiting, SUM(stored_bytes) AS bytes FROM repos "
+                   "WHERE status NOT IN ('renamed', 'excluded') GROUP BY tier ORDER BY tier")
+    return ["| | Tier | Mirrored | Waiting | Stored |", "| --- | --- | --- | --- | --- |",
+            *[f"| {r['tier'] + 1} | {TIER_NAMES.get(r['tier'], '')} | {r['mirrored']} | {r['waiting']} | {human(r['bytes'])} |" for r in rows]]
+
+
+def forks_text(state: State, original: str = "") -> str:
+    """The forks in the pool (or those of one repository): what each is a fork of, and whether the mirror has that too."""
+    rows = state.q("SELECT fork.id, fork.fork_of, original.last_ok FROM repos AS fork LEFT JOIN repos AS original ON original.id = fork.fork_of "
+                   "WHERE fork.fork_of <> ''" + (" AND fork.fork_of = ?" if original else "") + " ORDER BY fork.fork_of, fork.id",
+                   (original,) if original else ())
+    return "".join(f"{r['fork_of']}\t{r['id']}\t{'original mirrored' if r['last_ok'] else 'original not mirrored'}\n" for r in rows)
 
 
 def gitconfig_lines(cfg: dict, state: State) -> str:
@@ -2143,17 +2399,20 @@ def query(cfg: dict, what: str, arg: str | None) -> int:
                 return 1
             reasons = state.q("SELECT kind, via, depth FROM reasons WHERE repo = ? ORDER BY depth, kind", (rid,))
             print(f"{rid} [{row['status']}, tier {TIER_NAMES.get(row['tier'])}, depth {row['depth']}]")
+            if row["fork_of"]:
+                print(f"  a fork of {row['fork_of']}")
             for r in reasons:
                 print(f"  {r['kind']} by {r['via']} (depth {r['depth']})")
-            parent = next((r["via"] for r in reasons if r["kind"] == "referenced" and r["depth"] == row["depth"]), None)
+            parent = next((r["via"] for r in reasons if r["kind"] in (*NAMED, "referenced") and r["depth"] == row["depth"]), None)
             if not parent:
                 return 0
             rid = parent
             print("  ↑")
         return 0
     if what == "dependents":
-        for r in state.q("SELECT src FROM edges WHERE dst = ? ORDER BY src", (rid,)):
-            print(r["src"])
+        for r in state.q("SELECT DISTINCT src, kind FROM edges WHERE dst = ? OR dst IN (SELECT alias FROM redirects WHERE canonical = ?) "
+                         "ORDER BY kind = 'listed', kind = 'linked', src", (rid, rid)):
+            print(f"{r['kind']} by {r['src']}")
         return 0
     if what == "status":
         sql = "SELECT id, status, last_error FROM repos" + (" WHERE status = ?" if arg else "") + " ORDER BY status, id"
@@ -2163,6 +2422,12 @@ def query(cfg: dict, what: str, arg: str | None) -> int:
     if what == "changes":
         last = state.q("SELECT started FROM runs ORDER BY id DESC LIMIT 1")
         print(printable("\n".join(changes(state, arg or (last[0]["started"] if last else ""), 10 ** 6))))
+        return 0
+    if what == "tiers":
+        print("\n".join(tier_lines(state)))
+        return 0
+    if what == "forks":
+        print(forks_text(state, rid or ""), end="")
         return 0
     if what == "gitconfig":
         print(gitconfig_lines(cfg, state), end="")
@@ -2199,6 +2464,16 @@ def self_test() -> int:
     check("LAN and example hosts refused", find_urls("https://192.0.2.1/a/b.git https://git.lan/a/b.git https://git.example.com/a/b.git"), set())
     check("impossible github owner", find_urls("https://github.com/$owner/x https://github.com/a.b/x"), set())
     check("sentence dot", find_urls("Fork of https://github.com/o/r."), {"github.com/o/r"})
+    check("one name, however it is written", [parse_url(url) for url in (
+        "https://github.com/O/R.git", "https://github.com/o/r.git.", "https://github.com/o/r.git.git", "https://github.com/o/r.wiki.git",
+        "https://www.github.com/o/r/", "ssh://git@ssh.github.com:443/o/r.git")], ["github.com/o/r"] * 6)
+    check("the end of an HTML comment", find_urls("<!-- https://github.com/o/r--><!--https://github.com/a/b--c-->"), {"github.com/o/r", "github.com/a/b--c"})
+    urls = ("https://bitbucket.com/o/r", "https://gopkg.in/o/r.v2", "git://git.code.sf.net/p/project/code")
+    check("other hosts of a forge", [parse_url(url, git_context=True) for url in urls],
+          ["bitbucket.org/o/r", "github.com/o/r", "sourceforge.net/project/code"])
+    check("a forge's pages", find_urls("https://gitlab.com/-/snippets/1 https://gitlab.com/api/v4/projects https://gitlab.com/users/sign_in "
+                                       "https://bitbucket.org/api/1.0 https://sourceforge.net/p/project/tickets/1/ https://github.com/gist/1"), set())
+    check("a name without an end", canonical("github.com", "o", "." * 10 ** 6), None)
     check("shorthand", parse_spec("github:o/r#v1"), "github.com/o/r")
     check("npm user/repo", parse_spec("o/r"), "github.com/o/r")
     check("npm semver", parse_spec("^1.2.3"), None)
@@ -2221,8 +2496,13 @@ def self_test() -> int:
     r, p = set(), set()
     parse_go_mod("module x\n\nrequire (\n\tgithub.com/A/B v1.0.0\n\tgolang.org/x/net v0.1.0 // indirect\n)\nrequire gitlab.com/g/h v1\n"
                  "replace example.com/a => github.com/c/d v1\n", r, p)
-    check("go.mod repos", r, {"github.com/a/b", "gitlab.com/g/h", "github.com/c/d"})
-    check("go.mod pkgs", p, {("GO", "golang.org/x/net")})
+    check("go.mod repos", r, {"github.com/a/b", "gitlab.com/g/h", "github.com/c/d", "github.com/golang/net"})
+    check("go.mod pkgs", p, set())
+    r, p = set(), set()
+    for path in ("gopkg.in/yaml.v3", "gopkg.in/o/r.v2/sub", "google.golang.org/protobuf/proto", "golang.org/x/net/http2", "vanity.dev", "../sibling"):
+        go_module(path, r, p)
+    check("Go paths that say where they are", (r, p), (
+        {"github.com/go-yaml/yaml", "github.com/o/r", "github.com/protocolbuffers/protobuf-go", "github.com/golang/net"}, {("GO", "vanity.dev")}))
     r, p = set(), set()
     parse_cargo_toml('[dependencies]\nserde = "1"\nfoo = { git = "https://github.com/o/foo" }\nbar = { path = "../bar" }\n'
                      'baz = { package = "real-baz", version = "1" }\n[target.\'cfg(unix)\'.dependencies]\nlibc = "0.2"\n', r, p)
@@ -2247,8 +2527,8 @@ def self_test() -> int:
     parse_swift_resolved(json.dumps({"pins": [{"location": "https://github.com/apple/swift-nio.git"}]}), r, p)
     check("swift", r, {"github.com/apple/swift-nio"})
     r, p = set(), set()
-    go_imports('package x\n\nimport "fmt"\nimport (\n\t"os"\n\tnh "golang.org/x/net/http2"\n\t"github.com/o/r/pkg"\n)\n', r, p)
-    check("go imports", (r, p), ({"github.com/o/r"}, {("GO", "golang.org/x/net/http2")}))
+    go_imports('package x\n\nimport "fmt"\nimport (\n\t"os"\n\tv1 "k8s.io/api/core/v1"\n\t"github.com/o/r/pkg"\n)\n', r, p)
+    check("go imports", (r, p), ({"github.com/o/r"}, {("GO", "k8s.io/api/core/v1")}))
     check("python imports", python_imports("import os, yaml\nfrom requests.adapters import X\n  import numpy as np\nfrom . import y\nimport urllib2\n"),
           {"yaml", "requests", "numpy"})
     p = set()
@@ -2273,6 +2553,8 @@ def self_test() -> int:
         engine_rehearsal(check)
     else:
         print("skip the rehearsal (no git)")
+    index_checks(check)
+    queue_checks(check)
     client_checks(check)
     print("self-test " + ("FAILED" if bad else "passed"))
     return 1 if bad else 0
@@ -2287,6 +2569,8 @@ class _FakeGitHub:
         self.env = dict(os.environ)
         self.repos: dict[str, dict] = {}
         self.renamed: dict[str, str] = {}
+        self.forks: dict[str, str] = {}
+        self.asked: list[int] = []
         self.lists: dict[str, list[str]] = {"user/repos": [], "user/starred": [], "users/friend/repos": [], "users/friend/starred": []}
         self.clock = 0
 
@@ -2294,7 +2578,8 @@ class _FakeGitHub:
         """The upstream was pushed to: GitHub gives it another time."""
         self.clock += 1
         self.repos.setdefault(name, {"full_name": name, "size": 1, "private": False, "default_branch": "main", "description": ""})
-        self.repos[name]["pushed_at"] = f"2026-01-01T00:00:{self.clock:02d}Z"
+        # Later than any fetch that was made before.
+        self.repos[name]["pushed_at"] = f"2100-01-01T{self.clock // 60:02d}:{self.clock % 60:02d}:00Z"
 
     def api(self, path: str, *_args, **_kwargs) -> tuple[int, dict, object]:
         self.calls += 1
@@ -2306,16 +2591,21 @@ class _FakeGitHub:
     def pages(self, path: str):
         self.calls += 1
         path = path.split("?")[0]
-        yield from [{"login": "friend"}] if path == "user/following" else [self.repos[name] for name in self.lists.get(path, [])]
+        yield from ([{"login": "friend"}] if path == "user/following" else
+                    [dict(self.repos[name], fork=name in self.forks) for name in self.lists.get(path, [])])
 
     def lookup(self, ids: list[str], _fields: str) -> dict[str, dict | None]:
         self.calls += 1
+        self.asked.append(len(ids))
         found = {}
         for rid in ids:
             name = rid.split("/", 1)[1]
             item = self.repos.get(self.renamed.get(name, name))
+            parent = self.forks.get(item["full_name"]) if item else None
             found[rid] = item and {"nameWithOwner": item["full_name"], "pushedAt": item["pushed_at"], "diskUsage": item["size"],
-                                   "isPrivate": False, "description": "", "defaultBranchRef": {"name": "main"}}
+                                   "isPrivate": False, "description": "",
+                                   "defaultBranchRef": {"name": "main"},
+                                   "isFork": item["full_name"] in self.forks, "parent": {"nameWithOwner": parent} if parent in self.repos else None}
         return found
 
 
@@ -2328,6 +2618,7 @@ class _FakeGitLab:
         self.projects: dict[str, int] = {}
         self.published: dict[str, str] = {}
         self.issues: list[str] = []
+        self.stuck = False
 
     def project(self, path: str):
         return {"id": self.projects[path]} if path in self.projects else None
@@ -2341,6 +2632,14 @@ class _FakeGitLab:
         self.projects[path] = len(self.projects) + 1
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / f"{path}.git")], check=True)
         return {"id": self.projects[path]}
+
+    def move_project(self, project_id: int, path: str, _namespace: int, _description: str) -> None:
+        if self.stuck:
+            raise RuntimeError("cannot move the GitLab project")
+        old = next(name for name, number in self.projects.items() if number == project_id)
+        self.projects[path] = self.projects.pop(old)
+        (self.root / f"{path}.git").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / f"{old}.git").rename(self.root / f"{path}.git")
 
     def call(self, method: str, path: str, data: dict | None = None):
         if path.endswith("/commits"):
@@ -2436,6 +2735,14 @@ def engine_rehearsal(check) -> None:
             one there is fetched by every run.)"""
             return [rid for rid in fetch.fetched if rid.startswith("github.com/")]
 
+        def rename(old: str, new: str) -> None:
+            """The upstream goes by another name from now on, and GitHub sends whoever asks for the old one there."""
+            (root / "upstream" / new).parent.mkdir(parents=True, exist_ok=True)
+            (root / "upstream" / old).rename(root / "upstream" / new)
+            hub.repos[new] = dict(hub.repos.pop(old), full_name=new)
+            hub.renamed[old] = new
+            hub.lists = {path: [new if name == old else name for name in names] for path, names in hub.lists.items()}
+
         def local_upstream(rid: str) -> str:
             return str(root / "upstream" / rid.split("/", 1)[1])
         upstream_url = local_upstream
@@ -2444,7 +2751,8 @@ def engine_rehearsal(check) -> None:
             commit("me/app", {
                 "README.md": "Uses https://github.com/acme/lib and github.com/old/name, not https://github.com/no/where\n"
                              "Also https://codeberg.org/elsewhere/kept and https://codeberg.org/elsewhere/dead\n",
-                "go.mod": "module x\n\nrequire github.com/acme/dep v1.0.0\n", "pyproject.toml": "[project]\ndependencies = 3\n",
+                "go.mod": "module own.dev/app\n\nrequire github.com/acme/dep v1.0.0\n", "main.go": 'package main\n\nimport "own.dev/app/pkg"\n',
+                "pyproject.toml": "[project]\ndependencies = 3\n",
                 "own.py": "import own\nimport thirdparty\n", ".github/workflows/ci.yml": "steps:\n  - uses: acme/only-in-ci@v1\n"})
             for name in ("fan/tool", "fan/unwanted", "friend/repo", "friend/star", "acme/dep", "acme/pkg", "acme/only-in-ci",
                          "acme/renamed", "too/deep", "elsewhere/kept"):
@@ -2470,7 +2778,8 @@ def engine_rehearsal(check) -> None:
             check("first run: what a dependency names is not followed", eng.state.repo("github.com/too/deep"), None)
             check("first run: what an ignored source names stays out", eng.state.repo("github.com/too/many"), None)
             check("first run: the excluded one stays out", eng.state.repo("github.com/fan/unwanted")["status"], "excluded")
-            check("first run: the report says why each came in", "acme/lib — referenced by github.com/me/app" in lab.published["latest.md"], True)
+            why = [f"acme/{name} — {kind} by github.com/me/app" for name, kind in (("lib", "linked"), ("dep", "needed"), ("pkg", "needed"))]
+            check("first run: the report says why each came in", [line for line in why if line not in lab.published["latest.md"]], [])
 
             eng = run()
             check("nothing new: nothing is fetched from GitHub", (eng.result, fetched(), eng.stats["updated"]), (0, [], 0))
@@ -2506,6 +2815,10 @@ def engine_rehearsal(check) -> None:
 
             commit("acme/lib", {"NEWS": "2.0\n"})
             commit("elsewhere/kept", {"NEWS": "2.0\n"})
+            eng = run()
+            check("a repository on another host is not fetched twice within a day", "codeberg.org/elsewhere/kept" in fetch.fetched, False)
+            commit("acme/lib", {"NEWS": "2.1\n"})
+            eng.state.x("UPDATE repos SET last_ok = ? WHERE id = 'codeberg.org/elsewhere/kept'", (ago(days=7),))
             eng = run()
             check("a change in a dependency comes in", (fetched(), eng.stats["updated"]), (["github.com/acme/lib"], 2))
 
@@ -2544,6 +2857,14 @@ def engine_rehearsal(check) -> None:
             check("what went wrong with LFS files is made up for by the next run", fetched(), ["github.com/fan/tool"])
             eng = run()
             check("and then it is over", (fetched(), eng.lfs_lines()), ([], []))
+            commit("fan/tool", {"NEWS": "5.0\n"})
+            fetch.lfs["github.com/fan/tool"] = "too-large"
+            run()
+            eng = run()
+            check("LFS files over the limit are not asked for again either", (fetched(), len(eng.lfs_lines())), ([], 1))
+            del fetch.lfs["github.com/fan/tool"]
+            run(lfs_max_gb=20)
+            check("they are once the limit is raised", fetched(), ["github.com/fan/tool"])
 
             eng.state.x("UPDATE repos SET last_ok = NULL WHERE id = 'github.com/friend/repo'")
             run()
@@ -2553,11 +2874,161 @@ def engine_rehearsal(check) -> None:
             eng = run()
             check("one that is gone upstream stays", (eng.state.repo("github.com/acme/dep")["status"], "mirror/github.com/acme/dep" in lab.projects),
                   ("upstream-gone", True))
+            web_rehearsal(check, hub, fetch, commit, run, fetched)
+
+            eng.state.x("INSERT INTO unresolved (src, ref) VALUES ('github.com/fan/later', 'pypi:nowhere')")
+            number = lab.projects["mirror/github.com/fan/later"]
+            rename("fan/later", "fun/sooner")
+            eng = run()
+            old, new = eng.state.repo("github.com/fan/later"), eng.state.repo("github.com/fun/sooner")
+            check("renamed after it was mirrored: the project moves along, and only what is new is fetched into it",
+                  (fetched(), lab.projects.get("mirror/github.com/fun/sooner"), "mirror/github.com/fan/later" in lab.projects, eng.stats["added"],
+                   new["status"], old["project_id"]), (["github.com/fun/sooner"], number, False, 0, "current", None))
+            run()
+            check("renamed after it was mirrored: that is all there is to do", fetched(), [])
+            check("renamed after it was mirrored: what it names goes with it",
+                  [r["src"] for r in eng.state.q("SELECT src FROM unresolved WHERE ref = 'pypi:nowhere' AND src LIKE '%/fan/%' OR src LIKE '%/fun/%'")],
+                  ["github.com/fun/sooner"])
+            commit("fun/sooner", {"NEWS": "2.0\n"})
+            run()
+            check("renamed after it was mirrored: updates go on under the new name", fetched(), ["github.com/fun/sooner"])
+            rename("fun/sooner", "fun/soonest")
+            lab.stuck = True
+            eng = run()
+            check("renamed after it was mirrored: fetched anew when GitLab does not move the project",
+                  (fetched(), "mirror/github.com/fun/sooner" in lab.projects), (["github.com/fun/soonest"], True))
+            lab.stuck = False
             source = Path(__file__).read_text(encoding="utf-8")
             check("no git command here writes to a remote", re.findall(r"git\(\[.(?:pu[s]h|send-pack)", source), [])
         finally:
             upstream_url = real_upstream
             globals()["log"] = real_log
+
+
+def web_rehearsal(check, hub: _FakeGitHub, fetch: _FakeFetch, commit: Callable, run: Callable, fetched: Callable) -> None:
+    """The web that feeds the queue: one entry for a repository whatever it is called, and nothing twice."""
+    for name in ("origin/tool", "origin/base", "friend/tool", "friend/again", "other/tool", "acme/patched"):
+        commit(name, {"README.md": "x\n"})
+    hub.forks = {"friend/tool": "origin/tool", "friend/again": "origin/tool", "other/tool": "origin/tool", "acme/patched": "origin/base"}
+    commit("me/app", {"README.md": "Patched: https://github.com/acme/patched\n"})
+    hub.lists["users/friend/repos"] += ["friend/tool", "friend/again"]
+    eng = run()
+    others = [eng.state.repo(f"github.com/{name}") for name in ("origin/tool", "origin/base", "other/tool")]
+    check("a fork that is in the pool comes in, and brings neither its original nor another fork", (sorted(fetched()), others),
+          (["github.com/acme/patched", "github.com/friend/again", "github.com/friend/tool", "github.com/me/app"], [None] * 3))
+    hub.lists["user/starred"].append("origin/tool")
+    eng = run()
+    check("the web notes what is a fork of what", forks_text(eng.state).splitlines(), [
+        "github.com/origin/base\tgithub.com/acme/patched\toriginal not mirrored", "github.com/origin/tool\tgithub.com/friend/again\toriginal mirrored",
+        "github.com/origin/tool\tgithub.com/friend/tool\toriginal mirrored"])
+
+    hub.renamed |= {"old/lib": "acme/lib", "older/lib": "acme/lib"}
+    commit("me/app", {"README.md": "Was https://github.com/old/lib, https://github.com/older/lib and https://github.com/Acme/Lib.git.\n"})
+    eng = run()
+    check("an old name of what the mirror has fetches nothing", (fetched(), eng.stats["renamed"]), (["github.com/me/app"], 2))
+    commit("late/lib", {"README.md": "x\n"})
+    commit("me/app", {"README.md": "https://github.com/late/lib\n"})
+    fetch.refuse["github.com/late/lib"] = ["fatal: repository not found"]
+    api, hub.api = hub.api, lambda path, *args, **more: (200, {}, {"full_name": "acme/lib"}) if path == "repos/late/lib" else api(path, *args, **more)
+    run()
+    check("nor does one that is renamed just before its turn", fetched(), ["github.com/me/app", "github.com/late/lib"])
+    hub.api = api
+    commit("me/app", {"README.md": "".join(f"https://github.com/no/where{n}\n" for n in range(150))})
+    hub.asked = []
+    run()
+    check("new names are asked about fifty at a time", hub.asked.count(50), 3)
+    hub.repos["fan/tool"]["pushed_at"] = ago(hours=1)
+    eng.state.update("github.com/fan/tool", pulled_push=ago(hours=2), begun=ago(minutes=10))
+    run()
+    check("a push that came with the last fetch is not fetched again", fetched(), [])
+
+    tier_rehearsal(check, hub, commit, run, fetched)
+
+
+def tier_rehearsal(check, hub: _FakeGitHub, commit: Callable, run: Callable, fetched: Callable) -> None:
+    """The order things come in: what the pool needs, what it links to, what only a long list has; and an upgrade, which
+    has to find that out for what is in the web already."""
+    listed = ("list/a", "list/b", "list/c", "list/linked", "list/needed")
+    sizes = {"need/ed": 900, "link/ed": 500, "golang/text": 40, "orig/mod": 7} | {name: size for size, name in enumerate(listed, 1)}
+    for name, size in sizes.items():
+        commit(name, {"README.md": "x\n"})
+        hub.repos[name]["size"] = size
+    commit("friend/long", {"README.md": "".join(f"https://github.com/{name}\n" for name in listed)})
+    commit("friend/short", {
+        "README.md": "See https://github.com/link/ed and https://github.com/list/linked\n",
+        "main.go": 'package main\n\nimport "github.com/orig/mod/pkg"\n',
+        "go.mod": "module github.com/orig/mod\n\nrequire (\n\tgithub.com/need/ed v1.0.0\n\tgithub.com/list/needed v1.0.0\n\tgolang.org/x/text v1.0.0\n)\n"})
+    hub.repos["friend/short"]["size"] = 50    # it is looked into after the list
+    hub.lists["users/friend/repos"] += ["friend/long", "friend/short"]
+    eng = run(long_list=4)
+    check("what is needed comes before what is linked to, and what only a long list has comes last",
+          [name.removeprefix("github.com/") for name in fetched()],
+          ["friend/long", "friend/short", "list/needed", "golang/text", "need/ed", "list/linked", "orig/mod", "link/ed", "list/a", "list/b", "list/c"])
+    check("why each came in", [eng.why(f"github.com/{name}") for name in ("list/needed", "list/linked", "list/a")],
+          ["needed by github.com/friend/short", "linked by github.com/friend/short", "listed by github.com/friend/long"])
+    check("how far each tier is", tier_lines(eng.state)[-3:], [
+        "| 5 | dependencies | 3 | 0 | 2.9 KB |", "| 6 | links | 3 | 0 | 2.9 KB |", "| 7 | links only long lists have | 3 | 0 | 2.9 KB |"])
+
+    def tiers() -> dict[str, int]:
+        return {r["id"]: r["tier"] for r in eng.state.q("SELECT id, tier FROM repos WHERE status = 'current'")}
+    before = tiers()
+    eng.state.x("UPDATE reasons SET kind = 'referenced' WHERE kind IN ('needed', 'linked', 'listed')")
+    eng.state.x("UPDATE repos SET read_as = NULL, tier = MIN(tier, 4)")
+    eng.state.x("INSERT INTO unresolved (src, ref, last_seen) VALUES ('github.com/friend/short', 'go:golang.org/x/text', '2026-01-01T00:00:00Z')")
+    eng.state.x("INSERT INTO pkgcache (system, name, repo, fetched) VALUES ('GO', 'golang.org/x/text', '', ?)", (now(),))
+    eng.state.forget("github.com/golang/text")
+    for rid in ("github.com/acme/lib.git", "gitlab.com/-/snippets", "gopkg.in/acme/dep.v2"):
+        eng.state.add_repo(rid, 4, 1)
+    eng.state.set_fact("names", "")
+    eng = run(long_list=4)
+    names = [eng.state.resolve_alias(rid) for rid in ("github.com/acme/lib.git", "gopkg.in/acme/dep.v2")]
+    check("after an upgrade: one name for one repository", (names, eng.state.repo("gitlab.com/-/snippets")),
+          (["github.com/acme/lib", "github.com/acme/dep"], None))
+    check("after an upgrade: every repository is looked into again without being fetched", (fetched(), eng.unread()), (["github.com/golang/text"], []))
+    check("after an upgrade: everything is in its tier", tiers(), before)
+    nowhere = ("unresolved WHERE src = 'github.com/friend/short'", "pkgcache WHERE repo = ''")
+    check("after an upgrade: a package that led nowhere is looked up again",
+          [eng.state.q(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"] for table in nowhere], [0, 0])
+    check("after an upgrade: the reasons say what each one is", [
+        r["kind"] for r in eng.state.q("SELECT kind FROM reasons WHERE repo = 'github.com/list/needed' ORDER BY kind")], ["listed", "needed"])
+
+
+def index_checks(check) -> None:
+    """The package index, with a stand-in that knows two Go modules and a gem."""
+    known = {"GO/vanity.dev": ("SOURCE_REPO", "https://github.com/acme/vanity"), "GO/modules.dev/api": ("SOURCE_REPO", "https://github.com/acme/api"),
+             "RUBYGEMS/gem": ("HOMEPAGE", "https://github.com/acme/gem"), "NPM/site": ("HOMEPAGE", "https://example.org/a/b")}
+    asked: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        index = DepsDev("https://index.invalid", State(Path(tmp) / "state.sqlite3"), 30)
+
+        def answer(url: str):
+            system, _sep, rest = url.removeprefix("https://index.invalid/systems/").partition("/packages/")
+            name, _sep, version = rest.partition("/versions/")
+            package = f"{system}/{urllib.parse.unquote(name)}"
+            if version:
+                label, link = known[package]
+                return {"links": [{"label": "ORIGIN", "url": "https://index.invalid/x/y"}, {"label": label, "url": link}]}
+            asked.append(package)
+            return {"versions": [{"versionKey": {"version": "v1"}}]} if package in known else None
+        index._get = answer  # pylint: disable=protected-access
+        paths = ("vanity.dev", "vanity.dev/util/set", "vanity.dev/util/lru", "modules.dev/api/core/v1")
+        check("a Go module without a path", [index.resolve("GO", name) for name in paths],
+              ["github.com/acme/vanity"] * 3 + ["github.com/acme/api"])
+        check("no path is asked about twice", len(asked), len(set(asked)))
+        check("a package's home page, on a forge only", [index.resolve("RUBYGEMS", "gem"), index.resolve("NPM", "site")], ["github.com/acme/gem", ""])
+
+
+def queue_checks(check) -> None:
+    queue = Queue()
+    for order, rid in (((6, 1, 5), "a"), ((5, 1, 9), "b"), ((4, 1, 900), "a"), ((6, 1, 1), "b"), ((6, 1, 7), "c")):
+        queue.add(order, rid)
+    check("the queue: one entry each, in the best place it was given", (len(queue), [queue.pop() for _entry in range(3)], len(queue)),
+          (3, [((4, 1, 900), "a"), ((5, 1, 9), "b"), ((6, 1, 7), "c")], 0))
+    queue.add((0, 0, 0), "a")
+    working = len(queue)
+    queue.finished("a")
+    queue.add((1, 0, 0), "a")
+    check("the queue: what is being worked on is not queued again until it is done", (working, len(queue)), (0, 1))
 
 
 def client_checks(check) -> None:
@@ -2578,6 +3049,20 @@ def client_checks(check) -> None:
     check("batched lookup: there, unknown, and not readable", found,
           {"github.com/o/a": {"nameWithOwner": "o/a"}, "github.com/o/dead": None, "github.com/o/b": {"nameWithOwner": "o/b"}})
     check("batched lookup: a query that is too much is halved", asked, [4, 2, 2])
+    moved = [("GET", "a/old", 1), ("PUT", "a/old", 1), ("GET", "a/old", 1), ("GET", "b/old", 2), ("PUT", "b/new", 2)]
+    steps = iter(moved)
+
+    def moves(method: str, path: str, _data: dict | None = None) -> tuple[int, dict]:
+        expected, now_at, namespace = next(steps)
+        check(f"moving a project: {method} {path}", method, expected)
+        return 200, {"path_with_namespace": now_at, "namespace": {"id": namespace}}
+    lab = GitLab("https://gitlab.invalid", "t", "")
+    lab.LOOK_EVERY = 0
+    lab.call = moves
+    lab.move_project(7, "b/new", 2, "")
+    check("moving a project: GitLab is given the time it takes", list(steps), [])
+    lab.call = lambda *_args: (200, {"path_with_namespace": "b/new"})
+    check("the path of a project that has moved is free", (lab.project("a/old"), lab.project("b/new") is None), (None, False))
     pace = Pace(1200)
     started = time.monotonic()
     for _turn in range(4):
@@ -2618,7 +3103,7 @@ def main(argv: list[str]) -> int:
     if cmd == "self-test":
         return self_test()
     cfg = load_config()
-    if cmd in ("why", "dependents", "status", "changes", "gitconfig"):
+    if cmd in ("why", "dependents", "forks", "tiers", "status", "changes", "gitconfig"):
         return query(cfg, cmd, rest[0] if rest else None)
     if cmd == "check":
         answer = GitLabFetch(cfg["fetch_socket"], patience=600).ask("check")

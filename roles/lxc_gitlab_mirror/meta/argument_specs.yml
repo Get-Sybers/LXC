@@ -26,7 +26,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.3.2"
+        default: "0.4.0"
         description: >-
           This repository's release of the gitlab-mirror template (X.Y.Z): names the artifact and the tag; server refuses a guest
           baked at another.
@@ -313,7 +313,7 @@ argument_specs:
       lxc_gitlab_mirror_template_version:
         type: "str"
         required: false
-        default: "0.3.2"
+        default: "0.4.0"
         description: "The template release the guest must carry."
       lxc_gitlab_mirror_gitlab_version:
         type: "str"
@@ -535,6 +535,12 @@ argument_specs:
         required: false
         default: 1
         description: "Levels references are followed from the seed: 1 is what the seed itself names, 0 is to the end."
+      lxc_gitlab_mirror_long_list:
+        type: "int"
+        required: false
+        default: 1000
+        description: >-
+          Links in its text above which a repository is a long list; what only such lists link to is fetched last. 0: none is.
       lxc_gitlab_mirror_scan_workflows:
         type: "bool"
         required: false

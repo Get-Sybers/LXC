@@ -43,7 +43,38 @@ added:
     repositories, GitLab's database, its keys and certificate and the sync state
     live in a directory on the node, and a container destroyed and deployed
     again over it is the same GitLab.
+  - >-
+    ``lxc_gitlab_mirror`` — one web of repositories feeds the downloads. Every
+    name goes through it first and GitHub is asked about it, fifty at a time
+    and while repositories are being fetched, so one is queued once whatever the
+    texts call it. The web notes what is a fork of what; ``forks.txt`` beside
+    the report, and ``gitlab-mirror-sync forks``, list it.
+  - >-
+    ``lxc_gitlab_mirror`` — a clear order of what is fetched first. What the
+    pool needs (submodules, requirements, imports) is told apart from what its
+    text links to and comes before it, and what only long lists link to
+    (``lxc_gitlab_mirror_long_list``, more than 1000 links) comes last.
+    ``gitlab-mirror-sync tiers`` shows how far each group is.
+  - >-
+    ``lxc_gitlab_mirror`` — the project of a repository that is renamed after it
+    was mirrored moves to the new name with its history. It was fetched a second
+    time, and kept twice.
 fixed:
+  - >-
+    ``lxc_gitlab_mirror`` — nothing is fetched or looked up again for nothing: a
+    repository the mirror has when an old name of it turns up, a push that came
+    with the last fetch, LFS files over the limit, a repository on another host
+    within a day, and the Go module above each package of it.
+  - >-
+    ``lxc_gitlab_mirror`` — one name for one repository: a link that ends in
+    ``.git`` at the end of a sentence, a wiki's, ``gopkg.in`` addresses and a
+    forge's other hosts no longer make a second one, and pages of GitLab,
+    Bitbucket and SourceForge no longer count as repositories.
+  - >-
+    ``lxc_gitlab_mirror`` — dependencies that were missing: Go modules named by a
+    host alone, ``golang.org/x``, ``gopkg.in`` and ``google.golang.org/protobuf``,
+    and packages of which the index only knows a home page or an issue tracker
+    on a forge.
   - >-
     ``lxc_gitlab_mirror`` — a repository whose description holds ``[[words]]``
     comes in like any other. GitLab reads that as a link to a wiki page, and its
