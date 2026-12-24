@@ -15,6 +15,8 @@ lxc_guest_unprivileged: true
 # administered (02:…, "LX"), so a derived address can never collide with the
 # BC:24:11 space Proxmox draws random MACs from. The rest is the CT id.
 lxc_guest_mac_prefix: "02:4C:58"
+# The same for net1: one CT id, two interfaces, two addresses.
+lxc_guest_mac_prefix_net1: "02:4C:59"
 # Bumped when the baseline changes what it enforces; the marker records it.
 lxc_guest_baseline_version: 3
 # The guest is reached only through `pct exec` from the node: no SSH daemon.

@@ -1,0 +1,45 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Stat the node's directories
+      ansible.builtin.stat:
+        path: "/srv/node/{{ item.name }}"
+      register: __lxc_test_dirs
+      loop:
+        - {name: library, owner: "101000:101001", mode: "0755"}
+        - {name: exchange, owner: "101000:101001", mode: "2750"}
+        - {name: state, owner: "100000:100000", mode: "0755"}
+      loop_control:
+        label: "{{ item.name }}"
+    - name: A directory that keeps its owner has it still, the other is the guest's root's
+      ansible.builtin.assert:
+        that:
+          - (item.stat.uid ~ ':' ~ item.stat.gid) == item.item.owner
+          - item.stat.mode == item.item.mode
+        fail_msg: >-
+          /srv/node/{{ item.item.name }} is {{ item.stat.uid }}:{{ item.stat.gid }} {{ item.stat.mode }},
+          expected {{ item.item.owner }} {{ item.item.mode }}
+        quiet: true
+      loop: "{{ __lxc_test_dirs.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+    - name: Read the container's config
+      ansible.builtin.slurp:
+        src: /etc/pve/lxc/999.conf
+      register: __lxc_test_conf
+    - name: The mount points are the container's, and the snapshot's are as they were
+      vars:
+        __lxc_test_parts: "{{ (__lxc_test_conf.content | b64decode).split('[before]') }}"
+        __lxc_test_now: "{{ __lxc_test_parts[0].splitlines() | select('match', 'mp[0-9]+:') | sort }}"
+        __lxc_test_then: "{{ __lxc_test_parts[1].splitlines() | select('match', 'mp[0-9]+:') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            __lxc_test_now == ['mp0: /srv/node/library,mp=/srv/library,mountoptions=nodev;noexec;nosuid,ro=1',
+            'mp1: /srv/node/exchange,mp=/srv/exchange', 'mp2: /srv/node/state,mp=/srv/state,mountoptions=noatime']
+          - "__lxc_test_then == ['mp0: /srv/node/library,mp=/srv/library']"
+        fail_msg: "now={{ __lxc_test_now }} snapshot={{ __lxc_test_then }}"
+        quiet: true

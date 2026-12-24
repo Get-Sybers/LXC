@@ -33,9 +33,15 @@ lxc_guest_rootfs_gb: 4
 # rootfs (a repository mirror) puts that data here, on storage that can grow.
 lxc_guest_mounts: {}
 # Node directories mounted into the guest: mpN key -> source (the directory on
-# the node), path (inside the guest) and, optionally, options (Proxmox
-# mountoptions, `;` between them). The directory is created if absent and handed
-# to the guest's root as the node maps it; destroying the guest leaves it, and
+# the node), path (inside the guest) and, optionally:
+#   options     Proxmox mountoptions, `;` between them.
+#   read_only   true: nobody in the guest can write to it, its root included.
+#   keep_owner  true: the directory belongs to someone else (another guest that
+#               writes it, a replication job). It must exist, and its owner,
+#               group and mode stay as they are. Defaults to read_only: a guest
+#               that only reads a directory has no reason to own it.
+# Without keep_owner the directory is created if absent and handed to the
+# guest's root as the node maps it. Destroying the guest leaves it, and
 # everything in it, alone. Proxmox takes a bind mount from root@pam's own
 # session only, never from an API token, so create writes it to the CT's config.
 lxc_guest_bind_mounts: {}
@@ -50,6 +56,12 @@ lxc_guest_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
 # keeps its lease without anyone recording a value. A hwaddr= inside net0
 # wins over both.
 lxc_guest_hwaddr: ""
+# Full Proxmox net1 string, for a guest that sits on two networks, e.g.
+# "name=eth1,bridge=vmbr1,ip=192.0.2.150/24". Empty: one interface, and a net1
+# the container still has is taken away. Its MAC is derived from the CT id as
+# net0's is, under a prefix of its own, unless a hwaddr= in it names one. Only
+# one of the two may name a gateway.
+lxc_guest_net1: ""
 lxc_guest_nameserver: ""
 # Extra container features, e.g. ["nesting=1"] where the guest's systemd needs
 # nested namespaces (Debian 13 / systemd 257 does). The container stays

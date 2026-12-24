@@ -1,0 +1,25 @@
+---
+# One placement the ensure path must refuse before it writes anything.
+- name: "refuse | The role must refuse it — {{ __lxc_guest_case.name }}"
+  block:
+    - name: "refuse | Run lxc_guest with that placement"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_guest
+        tasks_from: "{{ __lxc_guest_case.tasks_from | default('main') }}"
+      vars:
+        lxc_guest_vmid: 999
+        lxc_guest_hostname: molecule-guest
+        lxc_guest_net0: "{{ __lxc_guest_case.net0 | default('name=eth0,bridge=vmbr0,ip=dhcp') }}"
+        lxc_guest_net1: "{{ __lxc_guest_case.net1 | default('') }}"
+        lxc_guest_bind_mounts: "{{ __lxc_guest_case.bind_mounts | default({}) }}"
+    - name: "refuse | It was not refused"
+      ansible.builtin.set_fact:
+        __lxc_guest_accepted: "{{ (__lxc_guest_accepted | default([])) + [__lxc_guest_case.name] }}"
+  rescue:
+    - name: "refuse | The role stopped at the assertion that names the reason"
+      ansible.builtin.assert:
+        that: __lxc_guest_case.reason in (ansible_failed_result | to_json)
+        fail_msg: >-
+          {{ __lxc_guest_case.name }}: failed, but not for '{{ __lxc_guest_case.reason }}':
+          {{ ansible_failed_result | default({}) }}
+        quiet: true

@@ -10,23 +10,33 @@
     path: /usr/sbin/pct
   register: __lxc_guest_pct
   check_mode: false
-- name: "facts | Derive the node name, the template's storage and file, and the bridge"
+- name: "facts | Derive the node name, the template's storage and file, and the bridges"
   ansible.builtin.set_fact:
     __lxc_guest_nodename: "{{ __lxc_guest_hostname_raw.stdout | trim }}"
     __lxc_guest_template_storage: "{{ (lxc_guest_template | string).split(':', 1) | first }}"
     __lxc_guest_bridge: "{{ (lxc_guest_net0 | string) | regex_search('(?:^|,)bridge=([^,]+)', '\\1') | default([''], true) | first }}"
-- name: "facts | Give the guest a MAC that survives a recreate"
+    __lxc_guest_bridge1: "{{ (lxc_guest_net1 | string) | regex_search('(?:^|,)bridge=([^,]+)', '\\1') | default([''], true) | first }}"
+- name: "facts | Give each interface a MAC that survives a recreate"
+  vars:
+    __lxc_guest_mac_id: >-
+      {{ '%02X:%02X:%02X' | format(
+         ((lxc_guest_vmid | int) // 65536) % 256, ((lxc_guest_vmid | int) // 256) % 256, (lxc_guest_vmid | int) % 256) }}
   ansible.builtin.set_fact:
     __lxc_guest_hwaddr: >-
       {{ ((lxc_guest_net0 | string) | regex_search('(?:^|,)hwaddr=([0-9A-Fa-f:]+)', '\1') | default([''], true) | first)
          or (lxc_guest_hwaddr | string)
-         or (lxc_guest_mac_prefix ~ ':' ~ ('%02X:%02X:%02X' | format(
-              ((lxc_guest_vmid | int) // 65536) % 256, ((lxc_guest_vmid | int) // 256) % 256, (lxc_guest_vmid | int) % 256))) }}
-- name: "facts | Carry it in net0 unless net0 names one already"
+         or (lxc_guest_mac_prefix ~ ':' ~ __lxc_guest_mac_id) }}
+    __lxc_guest_hwaddr1: >-
+      {{ ((lxc_guest_net1 | string) | regex_search('(?:^|,)hwaddr=([0-9A-Fa-f:]+)', '\1') | default([''], true) | first)
+         or (lxc_guest_mac_prefix_net1 ~ ':' ~ __lxc_guest_mac_id) }}
+- name: "facts | Carry it in the interface unless that names one already"
   ansible.builtin.set_fact:
     __lxc_guest_net0: >-
       {{ (lxc_guest_net0 | string) if ('hwaddr=' in (lxc_guest_net0 | string))
          else ((lxc_guest_net0 | string) ~ ',hwaddr=' ~ __lxc_guest_hwaddr) }}
+    __lxc_guest_net1: >-
+      {{ (lxc_guest_net1 | string) if (lxc_guest_net1 | string | length == 0 or 'hwaddr=' in (lxc_guest_net1 | string))
+         else ((lxc_guest_net1 | string) ~ ',hwaddr=' ~ __lxc_guest_hwaddr1) }}
 - name: "facts | List the templates the template storage holds"
   ansible.builtin.command:
     argv:
@@ -48,6 +58,12 @@
   register: __lxc_guest_bridge_stat
   check_mode: false
   when: __lxc_guest_bridge | length > 0
+- name: "facts | Stat the second interface's bridge on this node"
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ __lxc_guest_bridge1 }}"
+  register: __lxc_guest_bridge1_stat
+  check_mode: false
+  when: __lxc_guest_bridge1 | length > 0
 - name: "facts | Read the CT id's status"
   ansible.builtin.command:
     argv: [pct, status, "{{ lxc_guest_vmid }}"]
@@ -86,6 +102,7 @@
           else []) | map(attribute='volid') | list }}
     __lxc_guest_templates_listed: "{{ (__lxc_guest_templates_raw.rc | default(1)) == 0 }}"
     __lxc_guest_bridge_present: "{{ __lxc_guest_bridge_stat.stat.exists | default(false) }}"
+    __lxc_guest_bridge1_present: "{{ __lxc_guest_bridge1_stat.stat.exists | default(false) }}"
     __lxc_guest_ct_exists: "{{ (__lxc_guest_status.rc | default(1)) == 0 }}"
     __lxc_guest_config_json: >-
       {{ (__lxc_guest_config.stdout | from_json)
@@ -116,5 +133,6 @@
       present={{ lxc_guest_template in __lxc_guest_templates }}
       bridge={{ __lxc_guest_bridge or '<none>' }} present={{ __lxc_guest_bridge_present }}
       hwaddr={{ __lxc_guest_hwaddr }}
+      net1={{ __lxc_guest_net1 or '<none>' }}{{ ' bridge_present=' ~ __lxc_guest_bridge1_present if __lxc_guest_net1 | length > 0 else '' }}
       ct{{ lxc_guest_vmid }}_exists={{ __lxc_guest_ct_exists }} ours={{ __lxc_guest_ct_is_ours }}
       id_elsewhere={{ __lxc_guest_id_elsewhere | join(',') or '<none>' }}

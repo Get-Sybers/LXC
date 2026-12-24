@@ -1,0 +1,51 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Map an unprivileged guest's ids as a Proxmox node does
+      ansible.builtin.copy:
+        content: "root:100000:65536\n"
+        dest: "{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - /etc/subuid
+        - /etc/subgid
+    - name: The directories of the node, and where Proxmox keeps a container's config
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /srv/node
+        - /etc/pve/lxc
+    - name: Two directories another guest's service user writes, one of them closed to others
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "101000"
+        group: "101001"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /srv/node/library, mode: "0755"}
+        - {path: /srv/node/exchange, mode: "2750"}
+    - name: A container's config, with a snapshot of its own
+      ansible.builtin.copy:
+        content: |
+          hostname: molecule-guest
+          mp0: /srv/node/library,mp=/srv/library
+          unprivileged: 1
+
+          [before]
+          hostname: molecule-guest
+          mp0: /srv/node/library,mp=/srv/library
+          unprivileged: 1
+        dest: /etc/pve/lxc/999.conf
+        owner: root
+        group: root
+        mode: "0640"

@@ -23,6 +23,33 @@
       template='{{ lxc_guest_template }}', storage='{{ lxc_guest_storage }}',
       net0='{{ lxc_guest_net0 }}').
     quiet: true
+- name: "preflight | The second interface names a bridge and is told apart from the first"
+  vars:
+    __lxc_guest_ifname0: "{{ (lxc_guest_net0 | string) | regex_search('(?:^|,)name=([^,]+)', '\\1') | default([''], true) | first }}"
+    __lxc_guest_ifname1: "{{ (lxc_guest_net1 | string) | regex_search('(?:^|,)name=([^,]+)', '\\1') | default([''], true) | first }}"
+  ansible.builtin.assert:
+    that:
+      - __lxc_guest_bridge1 | length > 0
+      - __lxc_guest_ifname1 | length > 0
+      - __lxc_guest_ifname1 != __lxc_guest_ifname0
+      - (__lxc_guest_hwaddr1 | upper) != (__lxc_guest_hwaddr | upper)
+    fail_msg: >-
+      lxc_guest_net1 needs bridge=<name>, and a name= and a MAC that are not
+      net0's, e.g. "name=eth1,bridge=vmbr1,ip=192.0.2.150/24"
+      (got net1='{{ lxc_guest_net1 }}' beside net0='{{ lxc_guest_net0 }}').
+    quiet: true
+  when: lxc_guest_net1 | string | length > 0
+- name: "preflight | Only one of two interfaces names a gateway"
+  ansible.builtin.assert:
+    that:
+      - not (lxc_guest_net0 is search('(^|,)gw=') and lxc_guest_net1 is search('(^|,)gw='))
+      - not (lxc_guest_net0 is search('(^|,)gw6=') and lxc_guest_net1 is search('(^|,)gw6='))
+    fail_msg: >-
+      net0 and net1 both name a gateway (net0='{{ lxc_guest_net0 }}',
+      net1='{{ lxc_guest_net1 }}'). A guest has one default route: keep the
+      gateway on the network it leaves through and drop it from the other.
+    quiet: true
+  when: lxc_guest_net1 | string | length > 0
 - name: "preflight | The container is unprivileged — the premise, not an option"
   ansible.builtin.assert:
     that: lxc_guest_unprivileged | bool
@@ -38,10 +65,12 @@
       - item.key not in lxc_guest_mounts
       - item.value.source | default('') is match('^/[^,\s]+$')
       - item.value.path | default('') is match('^/[^,\s]+$')
+      - item.value.keys() | difference(['source', 'path', 'options', 'read_only', 'keep_owner']) | length == 0
     fail_msg: >-
       lxc_guest_bind_mounts[{{ item.key }}] needs an mpN key that lxc_guest_mounts
       does not use, an absolute source on the node and an absolute path in the
-      guest, neither with a comma or a space (got {{ item.value }}).
+      guest, neither with a comma or a space, and beside them only options,
+      read_only and keep_owner (got {{ item.value }}).
     quiet: true
   loop: "{{ lxc_guest_bind_mounts | dict2items }}"
 - name: "preflight | The pct binary is present (this role runs on a Proxmox VE node)"
@@ -87,6 +116,15 @@
       {{ __lxc_guest_nodename }}. A CT on a nonexistent bridge boots looking
       healthy with no network.
     quiet: true
+- name: "preflight | The second interface's bridge exists on this node"
+  ansible.builtin.assert:
+    that: __lxc_guest_bridge1_present | bool
+    fail_msg: >-
+      net1 names bridge={{ __lxc_guest_bridge1 }} but
+      /sys/class/net/{{ __lxc_guest_bridge1 }} does not exist on
+      {{ __lxc_guest_nodename }}.
+    quiet: true
+  when: lxc_guest_net1 | string | length > 0
 - name: "preflight | The CT id is free, or is already ours"
   ansible.builtin.assert:
     that: (not __lxc_guest_ct_exists) or __lxc_guest_ct_is_ours
@@ -113,4 +151,5 @@
       LXC GUEST PREFLIGHT OK — will ensure CT {{ lxc_guest_vmid }}
       ({{ lxc_guest_hostname }}) on {{ lxc_guest_node }} from
       {{ lxc_guest_template }} on {{ lxc_guest_storage }}, net0={{ lxc_guest_net0 }},
+      net1={{ lxc_guest_net1 or '<none>' }},
       unprivileged, features={{ lxc_guest_features | join(',') or '<none>' }}.

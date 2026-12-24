@@ -1,7 +1,9 @@
 ---
 # lxc_guest negative — the ensure path must refuse to run where pct is absent
 # (i.e. not a PVE node), stopping at the labelled preflight assertion rather
-# than crashing in the proxmox module. No prepare; converge drives it.
+# than crashing in the proxmox module. The placements it must refuse whatever the
+# node looks like (tasks/refuse.yml) stop at theirs before that. No prepare; converge
+# drives it.
 scenario:
   test_sequence:
     - dependency
