@@ -46,6 +46,7 @@ Commands (`gitlab-mirror-sync <command>`):
   why <id>            why a repository is in the mirror (D7, upwards)
   dependents <id>     what names a repository (D7, downwards)
   forks [<id>]        the forks in the pool (or those of one repository), and whether the mirror has the original
+  tiers               how far each tier is, in the order they are fetched
   status [<status>]   repositories by status
   gitconfig           the url.insteadOf lines that point a git client at the mirror
   check               whether GitLab's fetch service answers, and this GitLab has what it needs
@@ -92,14 +93,19 @@ from pathlib import Path
 CONFIG_PATH = Path(os.environ.get("GITLAB_MIRROR_CONFIG", "/etc/gitlab-mirror/config.json"))
 EX_TEMPFAIL = 75
 
-# --- Tiers (ST3): the order a full budget drops repositories in, last first -----------------------
+# --- Tiers (ST3): the order repositories are fetched in, and a full disk leaves them out in, last first ---
 TIER_INCLUDE = 0      # the manual include list
 TIER_OWNED = 0        # repositories the account owns
 TIER_STARRED = 1      # starred by the account
-TIER_OWNED_DEP = 2    # named directly by an owned repository
+TIER_OWNED_DEP = 2    # named by an owned repository
 TIER_FOLLOWED = 3     # owned or starred by an account it follows
-TIER_DEEP = 4         # every other reference
-TIER_NAMES = {0: "owned", 1: "starred", 2: "dependencies of owned", 3: "owned or starred by followed", 4: "other dependencies"}
+TIER_NEEDED = 4       # a dependency of any of these: a submodule, a requirement, an import
+TIER_LINKED = 5       # linked to in the text of one
+TIER_LISTED = 6       # linked to by long lists only
+TIER_NAMES = {0: "owned", 1: "starred", 2: "named by owned", 3: "owned or starred by followed", 4: "dependencies", 5: "links",
+              6: "links only long lists have"}
+# What one repository is to another that names it, and the tier it gets for that. Of several the best counts.
+NAMED = {"needed": TIER_NEEDED, "linked": TIER_LINKED, "listed": TIER_LISTED}
 
 # The counters of a run's report, in its table's order (R3).
 REPORT_COUNTS = ("added", "updated", "unchanged", "failed", "gone", "dead", "skipped", "renamed")
@@ -127,6 +133,7 @@ DEFAULTS = {
     "reference_hosts": [],
     "reference_depth": 1,
     "reference_ignore_sources": [],
+    "long_list": 1000,
     "scan_workflows": False,
     "requests_per_minute": 20,
     "concurrency": 2,
@@ -857,9 +864,10 @@ LATER_COLUMNS = (
     "lfs_missing",  # why the mirror lacks LFS files of it: refused, too-large (and the limit) or failed; empty: it has them all
     "fork_of",      # the repository it is a fork of, for the record; empty: of none that is there. NULL: not asked yet
     "begun",        # what was pushed upstream before this came with the last fetch
+    "read_as",      # how what it names was read (NAMES)
 )
-# How names are read. A release that reads them otherwise says so here, and what an earlier one wrote down is gone through
-# once more (Engine.reread).
+# How names are read. A release that reads them otherwise says so here: what an earlier one wrote down is put in line, and
+# the repositories the mirror has are looked into again (Engine.reread, Engine.read_again).
 NAMES = "2"
 NO_ANSWER = " (no answer; tried again next run)"
 
@@ -1331,9 +1339,11 @@ def git(args: list[str], cwd: Path | None, env: dict, timeout: int = 3600) -> st
 
 
 def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: int, max_manifest: int, workflows: bool = False):
-    """Every repository and package the tree at commit names (D1, D2). Reads the local copy only.
+    """What the tree at commit names (D1, D2): the repositories it needs (submodules, manifests, imports), the ones its text
+    links to, and the packages it needs. Reads the local copy only.
     GitHub Actions workflows, and what an action.yml uses, are left out unless workflows is set."""
-    repos: set[str] = set()
+    needed: set[str] = set()
+    linked: set[str] = set()
     pkgs: set[tuple[str, str]] = set()
     modules: set[str] = set()
     own_modules: set[str] = set()
@@ -1357,7 +1367,7 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
         if int(size) <= limit:
             wanted.append((path, sha, parser))
     if not wanted:
-        return repos, pkgs
+        return needed, linked, pkgs
     with subprocess.Popen(["git", "cat-file", "--batch"], cwd=git_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as cat:
         for path, sha, parser in wanted:
             cat.stdin.write(sha.encode() + b"\n")
@@ -1370,21 +1380,21 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
             if b"\0" in data[:8000]:
                 continue
             text = data.decode("utf-8", errors="replace")
-            repos |= find_urls(text)
+            linked |= find_urls(text)
             if path == ".gitmodules":
-                parse_gitmodules(text, repos, pkgs, base_url)
+                parse_gitmodules(text, needed, pkgs, base_url)
             elif parser:
                 if parser is parse_go_mod:
                     own_go.update(GO_OWN_MODULE.findall(text))
                 try:
-                    parser(text, repos, pkgs)
+                    parser(text, needed, pkgs)
                 except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as err:
                     # A manifest with an unexpected shape loses its package names only; its URLs are in already.
                     log(f"{base_url}: {path} not read as a manifest: {err}")
             elif path.endswith(".py"):
                 modules |= python_imports(text)
             elif path.endswith(".go"):
-                go_imports(text, repos, pkgs)
+                go_imports(text, needed, pkgs)
             elif path.endswith(JS_SUFFIXES) and "node_modules/" not in path:
                 js_imports(text, pkgs)
         cat.stdin.close()
@@ -1392,7 +1402,10 @@ def scan_tree(git_dir: Path, env: dict, commit: str, base_url: str, max_text: in
     # Neither is a Go import of a package of its own: nobody has to be asked where that one is.
     pkgs = {(system, name) for system, name in pkgs
             if system != "GO" or not any(name == own or name.startswith(f"{own}/") for own in own_go)}
-    return repos, pkgs
+    own_repos: set[str] = set()
+    for own in own_go:
+        go_module(own, own_repos, set())
+    return needed - own_repos, linked - (needed - own_repos), pkgs
 
 
 @dataclasses.dataclass
@@ -1403,9 +1416,10 @@ class Result:
     canonical: str = ""
     added: bool = False
     changed: bool = False
-    refs: set = dataclasses.field(default_factory=set)
+    needed: set = dataclasses.field(default_factory=set)
+    linked: set = dataclasses.field(default_factory=set)
     unresolved: set = dataclasses.field(default_factory=set)
-    # The commit whose references are in refs. None: they were not looked up; "": not all of them could be.
+    # The commit that names these. None: it was not looked into; "": not all of them could be looked up.
     scanned_commit: str | None = None
     stored_bytes: int = 0
     pulled_push: str | None = None
@@ -1438,31 +1452,43 @@ class Pace:
 
 
 class Queue:
-    """The repositories that are due, the most wanted first. One is in it, or being worked on, only once."""
+    """The repositories that are due, the most wanted first. One is in it, or being worked on, only once, and moves up when
+    it turns out to be more wanted than it was."""
 
     def __init__(self):
         self.heap: list[tuple] = []
-        self.ids: set[str] = set()
+        self.places: dict[str, tuple | None] = {}    # where each one waits. None: it is being worked on
+        self.waiting = 0
 
     def __len__(self) -> int:
-        return len(self.heap)
+        return self.waiting
 
     def add(self, order: tuple, rid: str) -> None:
-        if rid not in self.ids:
-            self.ids.add(rid)
-            heapq.heappush(self.heap, (order, rid))
+        if rid in self.places and (self.places[rid] is None or self.places[rid] <= order):
+            return
+        self.waiting += rid not in self.places
+        self.places[rid] = order
+        heapq.heappush(self.heap, (order, rid))
 
     def first(self) -> tuple[tuple, str]:
+        while self.places.get(self.heap[0][1]) != self.heap[0][0]:
+            heapq.heappop(self.heap)    # it has moved up since
         return self.heap[0]
 
     def pop(self) -> tuple[tuple, str]:
-        return heapq.heappop(self.heap)
+        order, rid = self.first()
+        heapq.heappop(self.heap)
+        self.places[rid] = None
+        self.waiting -= 1
+        return order, rid
 
     def put_back(self, order: tuple, rid: str) -> None:
+        self.places[rid] = order
+        self.waiting += 1
         heapq.heappush(self.heap, (order, rid))
 
     def finished(self, rid: str) -> None:
-        self.ids.discard(rid)
+        self.places.pop(rid, None)
 
 
 # --- The engine ----------------------------------------------------------------------------------------
@@ -1750,7 +1776,7 @@ class Engine:
             done.lfs_missing += f" {self.cfg['lfs_max_gb']}"
         if answer["empty"]:
             done.warning = "the upstream repository is empty"
-        self.names(done, row, path, url, answer["default_branch"], answer["commit"])
+        self.names(done, row, path, url, answer["commit"])
         if glob_match(rid, self.cfg["release_include"]) and host == "github.com":
             self.releases(rid, project_id)
         return done
@@ -1803,7 +1829,7 @@ class Engine:
         except RuntimeError as err:
             self.warn(f"{row['id']} goes by {rid} now and is fetched anew under that name: {err}")
             return False
-        has = ("project_id", "last_ok", "pulled_push", "begun", "scanned_commit", "stored_bytes", "lfs_missing")
+        has = ("project_id", "last_ok", "pulled_push", "begun", "scanned_commit", "read_as", "stored_bytes", "lfs_missing")
         with self.state.transaction():
             self.state.update(rid, status="current", gitlab_path=path, **{column: row[column] for column in has})
             self.state.update(row["id"], **dict.fromkeys(has) | {"stored_bytes": 0, "gitlab_path": None})
@@ -1812,15 +1838,19 @@ class Engine:
         log(f"{rid}: took over the project of {row['id']}")
         return True
 
-    def names(self, done: Result, row, path: str, url: str, branch: str, commit: str) -> None:
+    def names(self, done: Result, row, path: str, url: str, commit: str) -> None:
         """Look up what the repository names at its default branch (D1), when it is near enough to the seed and that
-        branch moved since the last look. The files are read from GitLab: the tip only, and no file too large to be
-        looked into."""
+        branch moved since the last look."""
         if not self.follows(row):
             return
-        if not commit or commit == row["scanned_commit"]:
+        if not commit or commit == row["scanned_commit"] and row["read_as"] == NAMES:
             done.scanned_commit = commit or "none"
             return
+        self.read(done, path, url, commit)
+
+    def read(self, done: Result, path: str, url: str, commit: str) -> None:
+        """Look up what a commit names. The files are read from GitLab: that commit only, and no file too large to be
+        looked into."""
         env = self.git_env()
         git_dir = self.work / hashlib.sha256(done.rid.encode()).hexdigest()[:20]
         shutil.rmtree(git_dir, ignore_errors=True)
@@ -1829,14 +1859,33 @@ class Engine:
             git(["init", "--bare", "--quiet", f"--object-format={'sha256' if len(commit) == 64 else 'sha1'}", str(git_dir)], None, env)
             git(["remote", "add", "mirror", f"{self.cfg['gitlab_url'].rstrip('/')}/{path}.git"], git_dir, env)
             git(["fetch", "--quiet", "--no-tags", "--depth=1", f"--filter=blob:limit={int(self.cfg['max_manifest_kb'])}k", "mirror",
-                 f"+refs/heads/{branch}:refs/heads/tip"], git_dir, env)
-            refs, pkgs = scan_tree(git_dir, env, "refs/heads/tip", url, int(self.cfg["max_scan_file_kb"]) * 1024,
-                                   int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
+                 f"+{commit}:refs/heads/tip"], git_dir, env)
+            needed, linked, pkgs = scan_tree(git_dir, env, "refs/heads/tip", url, int(self.cfg["max_scan_file_kb"]) * 1024,
+                                             int(self.cfg["max_manifest_kb"]) * 1024, bool(self.cfg["scan_workflows"]))
         finally:
             shutil.rmtree(git_dir, ignore_errors=True)
         found, done.unresolved, complete = self.deps.resolve_all(pkgs)
-        done.refs = (refs | found) - {done.rid}
+        done.needed = (needed | found) - {done.rid}
+        done.linked = linked - done.needed - {done.rid}
         done.scanned_commit = commit if complete else ""
+
+    def unread(self) -> list[str]:
+        """The repositories an earlier release looked into, the most wanted first."""
+        return [row["id"] for row in self.state.q("SELECT * FROM repos WHERE last_ok IS NOT NULL AND scanned_commit IS NOT NULL "
+                                                  "AND read_as IS NOT ? ORDER BY tier, depth, upstream_kb", (NAMES,)) if self.follows(row)]
+
+    def read_again(self, rid: str) -> Result | None:
+        """Look into a repository once more, at the commit that was looked into before. That is in GitLab: nothing is fetched
+        for it, and the package names that led somewhere are remembered."""
+        row = self.state.repo(rid)
+        done = Result(rid, "current", scanned_commit="none")
+        try:
+            if row["scanned_commit"] != "none":
+                self.read(done, row["gitlab_path"], upstream_url(rid), row["scanned_commit"])
+        except Exception as err:  # noqa: BLE001 - whatever is wrong with one repository, the run goes on
+            log(f"{rid}: not looked into again: {err}")
+            return None
+        return done
 
     def git_env(self) -> dict:
         """For reading from GitLab, the only host this program runs git against. It gets no token for GitHub."""
@@ -1907,8 +1956,13 @@ class Engine:
             raise RunError(f"storage: only {human(disk.free)} left on {self.cfg['storage_path']}; stopping before the disk fills")
 
     # The run (W1) ------------------------------------------------------------------------------------
-    def tier_of_child(self, parent_tier: int, parent_depth: int) -> int:
-        return TIER_OWNED_DEP if parent_tier == TIER_OWNED and parent_depth == 0 else TIER_DEEP
+    @staticmethod
+    def tier_of(row, kind: str) -> int:
+        """The tier of what a repository names. What yours name comes before everything of others; beyond the seed, nothing
+        is wanted more than what names it."""
+        if row["tier"] == TIER_OWNED and row["depth"] == 0:
+            return TIER_OWNED_DEP
+        return max(NAMED[kind], row["tier"])
 
     def unasked(self, row) -> bool:
         """Whether GitHub is to be asked about a name before anything is fetched for it."""
@@ -1958,13 +2012,12 @@ class Engine:
             for rid in ids:
                 web.finished(rid)
             take(self.learn(ids, answers), answered=ids)
-        # Two more than fetch: one asks GitHub, one goes through what an earlier release wrote down.
+        # Two more than fetch: one asks GitHub, one looks again into what an earlier release looked into.
         pool = ThreadPoolExecutor(max_workers=workers + 2)
         try:
             take(due)
-            if whole and self.state.fact("names") != NAMES:
-                aside[pool.submit(self.look_up_again)] = lambda result: take(self.looked_up(result))
-            asking = None
+            asking = reading = None
+            unread = self.unread() if whole else []
             while True:
                 while len(fetching) < workers and (chosen := self.next(queue, any(large for _rid, large in fetching.values()))):
                     self.disk_check()
@@ -1973,6 +2026,9 @@ class Engine:
                     ids = [web.pop()[1] for _name in range(min(len(web), GitHub.NEW))]
                     asking = pool.submit(self.gh.lookup, ids, self.ASK_NEW)
                     aside[asking] = functools.partial(enter, ids)
+                if unread and (reading is None or reading.done()):
+                    reading = pool.submit(self.read_again, unread.pop(0))
+                    aside[reading] = lambda done: take(self.entered(done) if done else [])
                 if not fetching and not aside:
                     return
                 for done in wait([*fetching, *aside], return_when=FIRST_COMPLETED).done:
@@ -1997,7 +2053,7 @@ class Engine:
         log(f"{rid}: {what}" + (f" ({detail})" if detail else ""))
 
     def why(self, rid: str) -> str:
-        rows = self.state.q("SELECT kind, via FROM reasons WHERE repo = ? ORDER BY depth, kind LIMIT 1", (rid,))
+        rows = self.state.q("SELECT kind, via FROM reasons WHERE repo = ? ORDER BY depth, kind = 'listed', kind = 'linked', kind LIMIT 1", (rid,))
         return f"{rows[0]['kind']} by {rows[0]['via']}" if rows else ""
 
     def record(self, res: Result) -> list[tuple[tuple, str]]:
@@ -2039,42 +2095,56 @@ class Engine:
             self.note(res.rid, "added" if res.added else "updated", self.why(res.rid) if res.added else "")
         else:
             self.stats["unchanged"] += 1
-        found = self._named(res, row, stamp) if res.refs or res.unresolved else []
+        found = self._named(res, row, stamp) if res.needed or res.linked or res.unresolved else []
         # Last: a run cut off before this looks the repository's references up again instead of losing them.
         if res.scanned_commit is not None:
-            self.state.update(res.rid, scanned_commit=res.scanned_commit or None)
+            self.state.update(res.rid, scanned_commit=res.scanned_commit or None, read_as=NAMES)
         return found
+
+    def entered(self, done: Result) -> list[tuple[tuple, str]]:
+        """Enter what a repository names that was only looked into again."""
+        with self.state.transaction():
+            row = self.state.repo(done.rid)
+            if row["read_as"] == NAMES:
+                return []    # it was fetched meanwhile, and looked into then
+            found = self._named(done, row, now())
+            if done.scanned_commit:
+                self.state.update(done.rid, read_as=NAMES)
+            return found
 
     def _named(self, res: Result, row, stamp: str) -> list[tuple[tuple, str]]:
         """Enter what a repository names. Returns what the mirror does not have yet."""
-        self.state.x("DELETE FROM edges WHERE src = ?", (res.rid,))
-        found = self._enter(row, res.refs, res.unresolved, stamp)
-        self.state.x("DELETE FROM unresolved WHERE src = ? AND last_seen < ?", (res.rid, stamp))
-        return found
-
-    def _enter(self, row, refs: set[str], names: set[str], stamp: str) -> list[tuple[tuple, str]]:
         found = []
-        unresolved = set(names)
-        for ref in sorted({self.state.resolve_alias(ref) for ref in refs} - {row["id"]}):
-            if self.cfg["reference_hosts"] and ref.split("/", 1)[0] not in self.cfg["reference_hosts"]:
-                unresolved.add(f"host not followed: {ref}")
-                continue
-            tier, depth = self.tier_of_child(row["tier"], row["depth"]), row["depth"] + 1
-            self.state.x("INSERT OR IGNORE INTO edges (src, dst, kind) VALUES (?, ?, 'reference')", (row["id"], ref))
-            self.state.add_repo(ref, tier, depth)
-            self.state.reason(ref, "referenced", row["id"], depth)
-            target = self.state.repo(ref)
-            if target["status"] == "pending" and not target["last_ok"]:
-                found += self.due(ref)
+        unresolved = set(res.unresolved)
+        self.state.x("DELETE FROM edges WHERE src = ?", (res.rid,))
+        long_list = int(self.cfg["long_list"])
+        entered = {res.rid}
+        for names, kind in ((res.needed, "needed"), (res.linked, "listed" if 0 < long_list < len(res.linked) else "linked")):
+            tier, depth = self.tier_of(row, kind), row["depth"] + 1
+            for ref in sorted({self.state.resolve_alias(ref) for ref in names} - entered):
+                entered.add(ref)
+                if self.cfg["reference_hosts"] and ref.split("/", 1)[0] not in self.cfg["reference_hosts"]:
+                    unresolved.add(f"host not followed: {ref}")
+                    continue
+                self.state.x("INSERT OR IGNORE INTO edges (src, dst, kind) VALUES (?, ?, ?)", (res.rid, ref, kind))
+                self.state.x("DELETE FROM reasons WHERE repo = ? AND via = ? AND kind IN ('referenced', 'needed', 'linked', 'listed') AND kind <> ?",
+                             (ref, res.rid, kind))
+                self.state.add_repo(ref, tier, depth)
+                self.state.reason(ref, kind, res.rid, depth)
+                target = self.state.repo(ref)
+                if target["status"] == "pending" and not target["last_ok"]:
+                    found += self.due(ref)
         for ref in unresolved:
             self.state.x("INSERT INTO unresolved (src, ref, first_seen, last_seen) VALUES (?, ?, ?, ?) "
-                         "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (row["id"], ref, stamp, stamp))
+                         "ON CONFLICT (src, ref) DO UPDATE SET last_seen = excluded.last_seen", (res.rid, ref, stamp, stamp))
+        self.state.x("DELETE FROM unresolved WHERE src = ? AND last_seen < ?", (res.rid, stamp))
         return found
 
     # What an earlier release wrote down -----------------------------------------------------------------------
     def reread(self) -> None:
-        """Go through the names an earlier release wrote down as this one reads them, so that the web does not go on with
-        two names for one repository, or with a page for one."""
+        """Put what an earlier release wrote down in line with this one, once: the web is not to go on with two names for one
+        repository, or with a page for one. What the pool names waits in the last tier until what names it has been
+        looked into again, which tells a dependency from a link."""
         if self.state.fact("names") == NAMES:
             return
         with self.state.transaction():
@@ -2084,38 +2154,9 @@ class Engine:
                     self.state.forget(row["id"])
                 elif name != row["id"]:
                     self.record(Result(row["id"], "renamed", canonical=name))
+            self.state.x("UPDATE repos SET tier = ? WHERE tier = ? AND depth > 0", (TIER_LISTED, TIER_NEEDED))
             self.state.x("DELETE FROM pkgcache WHERE repo = '' OR repo LIKE 'gopkg.in/%'")
-
-    def look_up_again(self) -> tuple[bool, list[tuple[str, set[str], set[str]]]]:
-        """Look the package names up again that led nowhere. Returns whether every one got an answer and, per repository
-        that has them, what they lead to now and which still lead nowhere."""
-        named: dict[str, tuple[set[str], set[tuple[str, str]]]] = {}
-        for row in self.state.q("SELECT src, ref FROM unresolved"):
-            system, _sep, name = row["ref"].removesuffix(NO_ANSWER).partition(":")
-            repos, pkgs = named.setdefault(row["src"], (set(), set()))
-            if system == "go":
-                go_module(name, repos, pkgs)
-            elif system.upper() in DepsDev.SYSTEMS:
-                pkgs.add((system.upper(), name))
-        again, all_answered = [], True
-        for src, (repos, pkgs) in named.items():
-            found, unresolved, complete = self.deps.resolve_all(pkgs)
-            all_answered = all_answered and complete
-            again.append((src, repos | found, unresolved))
-        return all_answered, again
-
-    def looked_up(self, result: tuple[bool, list[tuple[str, set[str], set[str]]]]) -> list[tuple[tuple, str]]:
-        found = []
-        all_answered, again = result
-        with self.state.transaction():
-            for src, repos, unresolved in again:
-                stamp = now()
-                self.state.x("DELETE FROM unresolved WHERE src = ? AND ref NOT LIKE 'host not followed:%'", (src,))
-                found += self._enter(self.state.repo(src), repos, unresolved, stamp)
-            if all_answered:
-                self.state.set_fact("names", NAMES)
-        log(f"names: looked up again for {len(again)} repositories; {len(found)} new ones")
-        return found
+            self.state.set_fact("names", NAMES)
 
     def run(self, only: str | None = None) -> int:
         started = now()
@@ -2162,8 +2203,6 @@ class Engine:
         """Say what the run did: in the journal, and in the reports project."""
         expiring = self.expiry_warning()
         counts = {r["status"]: r["n"] for r in self.state.q("SELECT status, COUNT(*) AS n FROM repos GROUP BY status")}
-        tiers = self.state.q("SELECT tier, COUNT(*) AS n, COALESCE(SUM(stored_bytes), 0) AS bytes FROM repos "
-                             "WHERE last_ok IS NOT NULL GROUP BY tier ORDER BY tier")
         unresolved = self.state.q("SELECT COUNT(DISTINCT ref) AS n FROM unresolved")[0]["n"]
         disk = shutil.disk_usage(self.cfg["storage_path"])
         lines = [
@@ -2176,8 +2215,7 @@ class Engine:
             f"- Stored: {human(after)} (this run: {human(after - before)})",
             f"- Budget: {budget_text(self.cfg)}; disk free: {human(disk.free)} of {human(disk.total)}",
             *self.lfs_lines(),
-            "", "| Tier | Repositories | Stored |", "| --- | --- | --- |",
-            *[f"| {TIER_NAMES.get(r['tier'], r['tier'])} | {r['n']} | {human(r['bytes'])} |" for r in tiers],
+            "", *tier_lines(self.state),
             "", "## Repositories by status", "", "| Status | Count |", "| --- | --- |",
             *[f"| {s} | {counts.get(s, 0)} |" for s in STATUSES],
             "", "## GitHub", "",
@@ -2286,6 +2324,14 @@ def changes(state: State, since: str, most: int) -> list[str]:
     return lines
 
 
+def tier_lines(state: State) -> list[str]:
+    """How far each tier is, in the order they are fetched."""
+    rows = state.q("SELECT tier, SUM(last_ok IS NOT NULL) AS mirrored, SUM(status = 'pending') AS waiting, SUM(stored_bytes) AS bytes FROM repos "
+                   "WHERE status NOT IN ('renamed', 'excluded') GROUP BY tier ORDER BY tier")
+    return ["| | Tier | Mirrored | Waiting | Stored |", "| --- | --- | --- | --- | --- |",
+            *[f"| {r['tier'] + 1} | {TIER_NAMES.get(r['tier'], '')} | {r['mirrored']} | {r['waiting']} | {human(r['bytes'])} |" for r in rows]]
+
+
 def forks_text(state: State, original: str = "") -> str:
     """The forks in the pool (or those of one repository): what each is a fork of, and whether the mirror has that too."""
     rows = state.q("SELECT fork.id, fork.fork_of, original.last_ok FROM repos AS fork LEFT JOIN repos AS original ON original.id = fork.fork_of "
@@ -2357,15 +2403,16 @@ def query(cfg: dict, what: str, arg: str | None) -> int:
                 print(f"  a fork of {row['fork_of']}")
             for r in reasons:
                 print(f"  {r['kind']} by {r['via']} (depth {r['depth']})")
-            parent = next((r["via"] for r in reasons if r["kind"] == "referenced" and r["depth"] == row["depth"]), None)
+            parent = next((r["via"] for r in reasons if r["kind"] in (*NAMED, "referenced") and r["depth"] == row["depth"]), None)
             if not parent:
                 return 0
             rid = parent
             print("  ↑")
         return 0
     if what == "dependents":
-        for r in state.q("SELECT DISTINCT src FROM edges WHERE dst = ? OR dst IN (SELECT alias FROM redirects WHERE canonical = ?) ORDER BY src", (rid, rid)):
-            print(r["src"])
+        for r in state.q("SELECT DISTINCT src, kind FROM edges WHERE dst = ? OR dst IN (SELECT alias FROM redirects WHERE canonical = ?) "
+                         "ORDER BY kind = 'listed', kind = 'linked', src", (rid, rid)):
+            print(f"{r['kind']} by {r['src']}")
         return 0
     if what == "status":
         sql = "SELECT id, status, last_error FROM repos" + (" WHERE status = ?" if arg else "") + " ORDER BY status, id"
@@ -2375,6 +2422,9 @@ def query(cfg: dict, what: str, arg: str | None) -> int:
     if what == "changes":
         last = state.q("SELECT started FROM runs ORDER BY id DESC LIMIT 1")
         print(printable("\n".join(changes(state, arg or (last[0]["started"] if last else ""), 10 ** 6))))
+        return 0
+    if what == "tiers":
+        print("\n".join(tier_lines(state)))
         return 0
     if what == "forks":
         print(forks_text(state, rid or ""), end="")
@@ -2504,6 +2554,7 @@ def self_test() -> int:
     else:
         print("skip the rehearsal (no git)")
     index_checks(check)
+    queue_checks(check)
     client_checks(check)
     print("self-test " + ("FAILED" if bad else "passed"))
     return 1 if bad else 0
@@ -2727,7 +2778,8 @@ def engine_rehearsal(check) -> None:
             check("first run: what a dependency names is not followed", eng.state.repo("github.com/too/deep"), None)
             check("first run: what an ignored source names stays out", eng.state.repo("github.com/too/many"), None)
             check("first run: the excluded one stays out", eng.state.repo("github.com/fan/unwanted")["status"], "excluded")
-            check("first run: the report says why each came in", "acme/lib — referenced by github.com/me/app" in lab.published["latest.md"], True)
+            why = [f"acme/{name} — {kind} by github.com/me/app" for name, kind in (("lib", "linked"), ("dep", "needed"), ("pkg", "needed"))]
+            check("first run: the report says why each came in", [line for line in why if line not in lab.published["latest.md"]], [])
 
             eng = run()
             check("nothing new: nothing is fetched from GitHub", (eng.result, fetched(), eng.stats["updated"]), (0, [], 0))
@@ -2890,17 +2942,54 @@ def web_rehearsal(check, hub: _FakeGitHub, fetch: _FakeFetch, commit: Callable, 
     run()
     check("a push that came with the last fetch is not fetched again", fetched(), [])
 
-    # What an earlier release wrote down.
-    commit("golang/text", {"README.md": "x\n"})
+    tier_rehearsal(check, hub, commit, run, fetched)
+
+
+def tier_rehearsal(check, hub: _FakeGitHub, commit: Callable, run: Callable, fetched: Callable) -> None:
+    """The order things come in: what the pool needs, what it links to, what only a long list has; and an upgrade, which
+    has to find that out for what is in the web already."""
+    listed = ("list/a", "list/b", "list/c", "list/linked", "list/needed")
+    sizes = {"need/ed": 900, "link/ed": 500, "golang/text": 40, "orig/mod": 7} | {name: size for size, name in enumerate(listed, 1)}
+    for name, size in sizes.items():
+        commit(name, {"README.md": "x\n"})
+        hub.repos[name]["size"] = size
+    commit("friend/long", {"README.md": "".join(f"https://github.com/{name}\n" for name in listed)})
+    commit("friend/short", {
+        "README.md": "See https://github.com/link/ed and https://github.com/list/linked\n",
+        "main.go": 'package main\n\nimport "github.com/orig/mod/pkg"\n',
+        "go.mod": "module github.com/orig/mod\n\nrequire (\n\tgithub.com/need/ed v1.0.0\n\tgithub.com/list/needed v1.0.0\n\tgolang.org/x/text v1.0.0\n)\n"})
+    hub.repos["friend/short"]["size"] = 50    # it is looked into after the list
+    hub.lists["users/friend/repos"] += ["friend/long", "friend/short"]
+    eng = run(long_list=4)
+    check("what is needed comes before what is linked to, and what only a long list has comes last",
+          [name.removeprefix("github.com/") for name in fetched()],
+          ["friend/long", "friend/short", "list/needed", "golang/text", "need/ed", "list/linked", "orig/mod", "link/ed", "list/a", "list/b", "list/c"])
+    check("why each came in", [eng.why(f"github.com/{name}") for name in ("list/needed", "list/linked", "list/a")],
+          ["needed by github.com/friend/short", "linked by github.com/friend/short", "listed by github.com/friend/long"])
+    check("how far each tier is", tier_lines(eng.state)[-3:], [
+        "| 5 | dependencies | 3 | 0 | 2.9 KB |", "| 6 | links | 3 | 0 | 2.9 KB |", "| 7 | links only long lists have | 3 | 0 | 2.9 KB |"])
+
+    def tiers() -> dict[str, int]:
+        return {r["id"]: r["tier"] for r in eng.state.q("SELECT id, tier FROM repos WHERE status = 'current'")}
+    before = tiers()
+    eng.state.x("UPDATE reasons SET kind = 'referenced' WHERE kind IN ('needed', 'linked', 'listed')")
+    eng.state.x("UPDATE repos SET read_as = NULL, tier = MIN(tier, 4)")
+    eng.state.x("INSERT INTO unresolved (src, ref, last_seen) VALUES ('github.com/friend/short', 'go:golang.org/x/text', '2026-01-01T00:00:00Z')")
+    eng.state.x("INSERT INTO pkgcache (system, name, repo, fetched) VALUES ('GO', 'golang.org/x/text', '', ?)", (now(),))
+    eng.state.forget("github.com/golang/text")
     for rid in ("github.com/acme/lib.git", "gitlab.com/-/snippets", "gopkg.in/acme/dep.v2"):
-        eng.state.add_repo(rid, TIER_DEEP, 1)
-    eng.state.x("INSERT INTO unresolved (src, ref) VALUES ('github.com/me/app', 'go:golang.org/x/text'), ('github.com/me/app', 'pypi:nowhere')")
+        eng.state.add_repo(rid, 4, 1)
     eng.state.set_fact("names", "")
-    eng = run()
+    eng = run(long_list=4)
     names = [eng.state.resolve_alias(rid) for rid in ("github.com/acme/lib.git", "gopkg.in/acme/dep.v2")]
-    nowhere = [r["ref"] for r in eng.state.q("SELECT ref FROM unresolved WHERE src = 'github.com/me/app'")]
-    check("after an upgrade: names are read anew", (fetched(), names, eng.state.repo("gitlab.com/-/snippets"), nowhere, eng.state.fact("names")),
-          (["github.com/golang/text"], ["github.com/acme/lib", "github.com/acme/dep"], None, ["pypi:nowhere"], NAMES))
+    check("after an upgrade: one name for one repository", (names, eng.state.repo("gitlab.com/-/snippets")), (["github.com/acme/lib", "github.com/acme/dep"], None))
+    check("after an upgrade: every repository is looked into again without being fetched", (fetched(), eng.unread()), (["github.com/golang/text"], []))
+    check("after an upgrade: everything is in its tier", tiers(), before)
+    check("after an upgrade: a package that led nowhere is looked up again",
+          [eng.state.q(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"] for table in ("unresolved WHERE src = 'github.com/friend/short'", "pkgcache WHERE repo = ''")],
+          [0, 0])
+    check("after an upgrade: the reasons say what each one is", [
+        r["kind"] for r in eng.state.q("SELECT kind FROM reasons WHERE repo = 'github.com/list/needed' ORDER BY kind")], ["listed", "needed"])
 
 
 def index_checks(check) -> None:
@@ -2926,6 +3015,19 @@ def index_checks(check) -> None:
               ["github.com/acme/vanity"] * 3 + ["github.com/acme/api"])
         check("no path is asked about twice", len(asked), len(set(asked)))
         check("a package's home page, on a forge only", [index.resolve("RUBYGEMS", "gem"), index.resolve("NPM", "site")], ["github.com/acme/gem", ""])
+
+
+def queue_checks(check) -> None:
+    queue = Queue()
+    for order, rid in (((6, 1, 5), "a"), ((5, 1, 9), "b"), ((4, 1, 900), "a"), ((6, 1, 1), "b"), ((6, 1, 7), "c")):
+        queue.add(order, rid)
+    check("the queue: one entry each, in the best place it was given", (len(queue), [queue.pop() for _entry in range(3)], len(queue)),
+          (3, [((4, 1, 900), "a"), ((5, 1, 9), "b"), ((6, 1, 7), "c")], 0))
+    queue.add((0, 0, 0), "a")
+    working = len(queue)
+    queue.finished("a")
+    queue.add((1, 0, 0), "a")
+    check("the queue: what is being worked on is not queued again until it is done", (working, len(queue)), (0, 1))
 
 
 def client_checks(check) -> None:
@@ -3000,7 +3102,7 @@ def main(argv: list[str]) -> int:
     if cmd == "self-test":
         return self_test()
     cfg = load_config()
-    if cmd in ("why", "dependents", "forks", "status", "changes", "gitconfig"):
+    if cmd in ("why", "dependents", "forks", "tiers", "status", "changes", "gitconfig"):
         return query(cfg, cmd, rest[0] if rest else None)
     if cmd == "check":
         answer = GitLabFetch(cfg["fetch_socket"], patience=600).ask("check")

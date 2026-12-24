@@ -249,6 +249,11 @@ lxc_gitlab_mirror_reference_hosts: []
 # repository names is mirrored, and what those name in turn is not. 0: to the
 # end, which in practice is most of public GitHub.
 lxc_gitlab_mirror_reference_depth: 1
+# A repository whose text links to more than this many others is a long list: a
+# data set, a package index, a collection of links. What only such lists link to is
+# fetched last of all, and is the first to stay out when the disk is full. 0: no
+# list is a long one.
+lxc_gitlab_mirror_long_list: 1000
 # Whether a repository named only by a GitHub Actions workflow or an action's
 # `uses:` counts as a reference. (The workflow files are part of the history and
 # are mirrored with it either way; GitLab runs nothing.)

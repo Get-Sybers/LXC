@@ -63,28 +63,38 @@ original nor other forks of the same repository; those come in when they are in 
 forks, what each is a fork of, and whether the mirror has that too.
 
 GitHub is asked about new names fifty to a request, while repositories are being fetched, and about fewer when nothing else is left to do or
-when one of them is more wanted than what waits. When a release reads names otherwise than the one before, its first run goes through the names
-that are in the web already, and looks up again which repository the packages belong to that led nowhere.
+when one of them is more wanted than what waits. When a release reads names otherwise than the one before, its first run puts the names in line
+that are in the web already, and looks into the repositories the mirror has once more, beside everything else and without fetching them. Until
+then, what they name waits in the last tier.
 
 ## The pool and its tiers
 
-| Tier | What | Order dropped when the disk fills |
+| | Tier | What |
 | --- | --- | --- |
-| owned | repositories the account owns, its organisations' included; the include list | last |
-| starred | starred by the account | |
-| dependencies of owned | named directly by an owned repository | |
-| owned or starred by followed | owned or starred by an account it follows | |
-| other dependencies | every other reference | first |
+| 1 | owned | repositories the account owns, its organisations' included; the include list |
+| 2 | starred | starred by the account |
+| 3 | named by owned | everything an owned repository names |
+| 4 | owned or starred by followed | owned or starred by an account it follows |
+| 5 | dependencies | what a repository of these needs: a submodule, a requirement, an import |
+| 6 | links | what the text of one links to, a README for instance |
+| 7 | links only long lists have | what nothing else in the pool names |
+
+The tiers are the order in which repositories are fetched, and everything in the pool is. Should the disk fill up, the last tiers are what
+stays out.
+
+A **long list** is a repository whose text links to more than `long_list` (1000) others: a data set, a package index, a collection of links. A
+handful of them can name more repositories than everything else together, which is why what only they have comes last. A list is mirrored
+like any other repository, and what it links to moves up as soon as something else names it.
 
 A repository's tier and depth are the lowest any of its reasons gives it, and every reason is recorded (S4): `owned`, `starred`,
-`owned-by <login>`, `starred-by <login>`, `referenced <repository>` at a depth, `include`, `manual`. The include list
-(`lxc_gitlab_mirror_include`) is always mirrored, whatever the size or the budget. The exclude list is never mirrored. Nothing is removed
-automatically (S3): an unstar or an unfollow leaves the mirror copy in place.
+`owned-by <login>`, `starred-by <login>`, `needed by <repository>`, `linked by <repository>` or `listed by <repository>` (a long list) at a
+depth, `include`, `manual`. The include list (`lxc_gitlab_mirror_include`) is always mirrored, whatever the size or the budget. The exclude
+list is never mirrored. Nothing is removed automatically (S3): an unstar or an unfollow leaves the mirror copy in place.
 
 ## References
 
 The files at a repository's default branch are read back from GitLab, so looking into one costs GitHub nothing (D1). A reference is any of
-these (D2):
+these (D2). The first three are dependencies, the last two are links; what a repository names both ways is a dependency:
 
 | Source | Read from |
 | --- | --- |
@@ -92,7 +102,7 @@ these (D2):
 | Manifests and lockfiles | `package.json`, `package-lock.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `poetry.lock`, `uv.lock`, `go.mod`, `Cargo.toml`, `Cargo.lock`, `Gemfile`, `Gemfile.lock`, `*.gemspec`, `*.csproj`/`*.fsproj`/`*.vbproj`, `packages.config`, `Directory.Packages.props`, `pom.xml`, `build.gradle(.kts)`, `Package.swift`, `Package.resolved`, Ansible's `requirements.yml` and `galaxy.yml` |
 | Imports | Go, Python and JavaScript/TypeScript source. The standard library and the repository's own modules are left out. A Java, C#, Rust or Ruby import does not lead to a package, so those are read from their manifests |
 | Any text file | every bare forge path (`github.com/<owner>/<name>`) and every URL naming a repository: on GitHub, GitLab, Bitbucket, Codeberg, sourcehut, Gitea, Salsa, Framagit, Gitee or SourceForge, as `https://<forge>/<owner>/<name>`; on any other host only with a `.git` suffix or in a git context, so a documentation link is never taken for a repository |
-| CI (only with `scan_workflows`) | `.github/workflows/*.yml`, and `uses: owner/repo@ref` in them and in `action.yml` |
+| CI (only with `scan_workflows`) | `.github/workflows/*.yml`, whose text counts then, and `uses: owner/repo@ref` in them and in `action.yml`, which is a dependency |
 
 Binary files are skipped, and so are text files over `max_scan_file_kb` (1024) or manifests over `max_manifest_kb` (16384). A package
 name is resolved to its source repository through [deps.dev](https://deps.dev) (npm, PyPI, Go, Cargo, Maven, NuGet, RubyGems), and the
@@ -184,7 +194,8 @@ size is the one GitHub reports before the fetch; another host does not say.
 
 Each run commits `latest.md`, `reports/<date>.md`, `unresolved.txt`, `forks.txt` and `gitconfig` to `mirror/reports`. The report gives counts of
 repositories added, updated, unchanged, failed, gone upstream, dead references, skipped and renamed, and names them, each new one with the
-reason it is there. It also shows storage by tier, the budget and free space, the token's expiry, and the GitHub API requests made. A failed
+reason it is there. It also shows how far each tier is and what it takes, the budget and free space, the token's expiry, and the GitHub API
+requests made. A failed
 run, an expiring token, a failure ratio over `notify_failure_ratio` or a damaged repository opens an issue in the same project; while that
 issue is open, the next one is a comment on it. `notify_webhook` also receives it, if set.
 
@@ -209,7 +220,8 @@ credentials; the queries read the state database.
 | `systemctl start "gitlab-mirror-sync@$(systemd-escape repo=github.com/<owner>/<name>).service"` | one repository, and what it names |
 | `gitlab-mirror-sync changes [<day>]` | what came in, moved or failed since a day (since the last run began, when left out) |
 | `gitlab-mirror-sync why <host/owner/name>` | the chain of reasons that put it in the mirror (D7, upwards) |
-| `gitlab-mirror-sync dependents <host/owner/name>` | what names it (D7, downwards) |
+| `gitlab-mirror-sync dependents <host/owner/name>` | what needs it, links to it or lists it (D7, downwards) |
+| `gitlab-mirror-sync tiers` | how far each tier is: mirrored, waiting, stored |
 | `gitlab-mirror-sync forks [<host/owner/name>]` | the forks in the pool (or those of one repository), and whether the mirror has the original too |
 | `gitlab-mirror-sync status [<status>]` | repositories by status, with the last error |
 | `gitlab-mirror-sync gitconfig` | the `insteadOf` lines |

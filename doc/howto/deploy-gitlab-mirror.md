@@ -139,7 +139,8 @@ bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
   or the node's firewall): on a client with the `gitconfig` included and no internet, clone a chosen repository and build it. Then lift
   the block (`pct exec <vmid> -- systemctl reload nftables`).
 - `pct exec <vmid> -- gitlab-mirror-sync why github.com/<owner>/<name>` explains why a repository is in the mirror, and
-  `… dependents github.com/<owner>/<name>` lists what names it, `… forks github.com/<owner>/<name>` its forks.
+  `… dependents github.com/<owner>/<name>` lists what names it, `… forks github.com/<owner>/<name>` its forks. `… tiers` shows how far
+  a run is, in the order things are fetched.
 
 ## Backups and upgrades
 

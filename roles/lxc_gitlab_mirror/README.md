@@ -57,6 +57,7 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 | `lxc_gitlab_mirror_free_reserve_percent` | `15` | Free space kept for repacking; a run stops before free space falls under half of it. |
 | `lxc_gitlab_mirror_max_repo_gb` / `_size_allow` | `0` (none) / `[]` | One repository above the limit is skipped and reported, unless allowed. |
 | `lxc_gitlab_mirror_reference_depth` | `1` | Levels references are followed from the seed; `0` follows them to the end. |
+| `lxc_gitlab_mirror_long_list` | `1000` | Links in its text above which a repository is a long list. What only long lists link to is fetched last. |
 | `lxc_gitlab_mirror_scan_workflows` | `false` | Whether a repository named only by a GitHub Actions workflow counts as a reference. |
 | `lxc_gitlab_mirror_reference_ignore_sources` | `[]` | Repositories mirrored without looking at what they name (a data set that lists tens of thousands). |
 | `lxc_gitlab_mirror_lfs_without_token` / `_lfs_max_gb` | `false` / `10` | Whether LFS files GitHub refuses the token (other accounts' repositories) are asked for without it, and the size from which one repository's are left out. |

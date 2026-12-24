@@ -50,6 +50,12 @@ added:
     texts call it. The web notes what is a fork of what; ``forks.txt`` beside
     the report, and ``gitlab-mirror-sync forks``, list it.
   - >-
+    ``lxc_gitlab_mirror`` — a clear order of what is fetched first. What the
+    pool needs (submodules, requirements, imports) is told apart from what its
+    text links to and comes before it, and what only long lists link to
+    (``lxc_gitlab_mirror_long_list``, more than 1000 links) comes last.
+    ``gitlab-mirror-sync tiers`` shows how far each group is.
+  - >-
     ``lxc_gitlab_mirror`` — the project of a repository that is renamed after it
     was mirrored moves to the new name with its history. It was fetched a second
     time, and kept twice.

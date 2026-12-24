@@ -385,6 +385,7 @@
         'reference_hosts': lxc_gitlab_mirror_reference_hosts,
         'reference_depth': lxc_gitlab_mirror_reference_depth,
         'reference_ignore_sources': lxc_gitlab_mirror_reference_ignore_sources,
+        'long_list': lxc_gitlab_mirror_long_list,
         'scan_workflows': lxc_gitlab_mirror_scan_workflows | bool,
         'requests_per_minute': lxc_gitlab_mirror_requests_per_minute,
         'concurrency': lxc_gitlab_mirror_concurrency,

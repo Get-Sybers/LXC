@@ -535,6 +535,12 @@ argument_specs:
         required: false
         default: 1
         description: "Levels references are followed from the seed: 1 is what the seed itself names, 0 is to the end."
+      lxc_gitlab_mirror_long_list:
+        type: "int"
+        required: false
+        default: 1000
+        description: >-
+          Links in its text above which a repository is a long list; what only such lists link to is fetched last. 0: none is.
       lxc_gitlab_mirror_scan_workflows:
         type: "bool"
         required: false
