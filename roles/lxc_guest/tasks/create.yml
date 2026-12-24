@@ -115,3 +115,5 @@
     - "'already running' not in (__lxc_guest_start.stderr | default(''))"
 - name: "create | Wait for the container and add it to the play inventory"
   ansible.builtin.include_tasks: connect.yml
+- name: "create | Have the guest keep the packet size its interfaces are given"
+  ansible.builtin.include_tasks: mtu.yml

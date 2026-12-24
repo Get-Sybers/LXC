@@ -1,0 +1,10 @@
+{
+  "main": {"module_globals": {"mgmt_intf_prefix": "-"}},
+  "address": {
+    "iface_defaults": {
+{% for name, size in __lxc_guest_mtus | dictsort %}
+      "{{ name }}": {"mtu": "{{ size }}"}{{ '' if loop.last else ',' }}
+{% endfor %}
+    }
+  }
+}

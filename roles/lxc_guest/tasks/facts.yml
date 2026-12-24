@@ -37,6 +37,13 @@
     __lxc_guest_net1: >-
       {{ (lxc_guest_net1 | string) if (lxc_guest_net1 | string | length == 0 or 'hwaddr=' in (lxc_guest_net1 | string))
          else ((lxc_guest_net1 | string) ~ ',hwaddr=' ~ __lxc_guest_hwaddr1) }}
+- name: "facts | Read the packet size (mtu=) of each interface that names one"
+  vars:
+    __lxc_guest_sized: "{{ [lxc_guest_net0 | string, lxc_guest_net1 | string] | select('search', '(^|,)mtu=[0-9]') | select('search', '(^|,)name=') }}"
+  ansible.builtin.set_fact:
+    __lxc_guest_mtus: >-
+      {{ dict(__lxc_guest_sized | map('regex_replace', '^(?:.*,)?name=([^,]+).*$', '\1')
+              | zip(__lxc_guest_sized | map('regex_replace', '^(?:.*,)?mtu=([0-9]+).*$', '\1') | map('int'))) }}
 - name: "facts | List the templates the template storage holds"
   ansible.builtin.command:
     argv:

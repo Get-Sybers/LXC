@@ -43,3 +43,25 @@
           - "__lxc_test_then == ['mp0: /srv/node/library,mp=/srv/library']"
         fail_msg: "now={{ __lxc_test_now }} snapshot={{ __lxc_test_then }}"
         quiet: true
+    - name: Read what the guest's ifupdown2 was told
+      ansible.builtin.slurp:
+        src: /etc/network/ifupdown2/policy.d/lxc-guest.json
+      register: __lxc_test_policy
+    - name: It is the size of both interfaces, and none is a management one
+      vars:
+        __lxc_test_told: "{{ __lxc_test_policy.content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - "__lxc_test_told['address']['iface_defaults'] == {'eth0': {'mtu': '1450'}, 'eth1': {'mtu': '1400'}}"
+          - __lxc_test_told['main']['module_globals']['mgmt_intf_prefix'] == '-'
+        fail_msg: "told={{ __lxc_test_told }}"
+        quiet: true
+    - name: Read how often it was made to apply it
+      ansible.builtin.slurp:
+        src: /var/log/ifreload
+      register: __lxc_test_reloads
+    - name: Once, however often the role ran
+      ansible.builtin.assert:
+        that: (__lxc_test_reloads.content | b64decode).splitlines() == ['-a']
+        fail_msg: "ifreload ran with: {{ __lxc_test_reloads.content | b64decode }}"
+        quiet: true

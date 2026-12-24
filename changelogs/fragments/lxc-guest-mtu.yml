@@ -1,0 +1,9 @@
+---
+fixed:
+  - >-
+    ``lxc_guest`` — an ``mtu=`` in ``lxc_guest_net0`` or ``lxc_guest_net1``
+    holds inside the guest. The ifupdown2 of Proxmox's Debian template set every
+    interface back to 1500 at boot, and a network that carries less, such as a
+    VXLAN zone, then dropped the guest's large packets silently. ``create``
+    writes the size to ifupdown2's policy in the guest, and ``postcheck`` reads
+    it back from the interface.

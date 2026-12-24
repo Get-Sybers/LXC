@@ -1,9 +1,11 @@
 ---
 # lxc_guest's placement, as far as it goes without a Proxmox node: what facts
-# makes of net0 and net1, and what bind_mounts does to the node's directories
-# and to the container's config file. Neither calls pct. prepare lays out the
-# id maps, a directory another guest writes and the config of a container with a
-# snapshot; the idempotence step proves a second run changes nothing. That
-# Proxmox then mounts and attaches what is written is the live node's to prove.
+# makes of net0 and net1, what bind_mounts does to the node's directories and
+# to the container's config file, and what mtu tells the guest's ifupdown2.
+# prepare lays out the id maps, a directory another guest writes, the config of
+# a container with a snapshot, and a pct whose exec runs the command right here;
+# the idempotence step proves a second run changes nothing. That Proxmox then
+# mounts and attaches what is written, and that ifupdown2 follows its policy, is
+# the live node's to prove.
 # Everything else comes from ../config.yml.
 {}
