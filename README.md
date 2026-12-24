@@ -155,8 +155,21 @@ Run the whole suite with `make molecule` (`molecule test --all`), or one scenari
 
 The pull-request workflow runs only what a change can affect ([`scripts/molecule_lanes.py`](scripts/molecule_lanes.py) reads the diff): a
 docs-only change skips the collection gate and molecule; a role change runs the scenarios that drive that role (so a change to `lxc_guest`
-runs every scenario that includes it); a change to anything the scenarios share runs them all. Push to `main`, the nightly schedule and a
-manual dispatch always run everything. The boundary check runs on every event.
+runs every scenario that includes it); a change to what decides a template's image (the files the Version Gate watches) builds that
+template with the Templates workflow's own steps and publishes nothing; a change to anything they all share, the bake play among it, runs
+them all. Push to `main`, the nightly schedule and a manual dispatch always run everything. The boundary check runs on every event.
+
+A job that does not run is shown as skipped, and a skipped job proves nothing, so two checks say what the others mean:
+
+- **`all_green`**, which a merge requires, holds every job to what the plan asked of it: a job the plan asked for has to have succeeded,
+  and only a job it did not ask for may be skipped.
+- **`every changed file is tested`** names each changed file that no CI job runs at all, and fails when there is one: a deploy play (it
+  needs a Proxmox node), the release workflow, a workflow that starts on `main` or on a schedule, the configuration template, a ruleset
+  file. It does not block a merge, because CI has no means to run those files; it keeps a pull request from looking tested where it is
+  not. Such a file is proven on a live node, and the pull request says how.
+
+The planner has a rule for every file in the repository and fails on one it cannot place, so a new kind of file gets its rule, or its
+test, in the pull request that adds it.
 
 Every change that touches a plugin needs a fragment in [`changelogs/fragments/`](changelogs/fragments). Releases follow standard 04: merge the
 changelog, tag a GitHub release `v<galaxy.yml version>`, the git ref consumers pin; nothing goes to Ansible Galaxy.

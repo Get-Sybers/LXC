@@ -8,29 +8,43 @@
 #
 # Shape. `lint` (prek over every file, the must-have files, the hardened-LXC
 # boundary check) and `plan` run on every event. `plan` reads the change and
-# decides the lanes (scripts/molecule_lanes.py): a docs-only change skips the
-# heavy gates, a role change runs only the molecule scenarios that drive that
-# role, a change to anything the scenarios share runs them all, and push,
-# schedule and dispatch always run everything. `ansible` is the collection gate
+# decides what it needs (scripts/molecule_lanes.py): a docs-only change skips
+# the heavy gates, a role change runs only the molecule scenarios that drive
+# that role, a change to what decides a template's image builds that template,
+# a change to anything they all share runs them all, and push, schedule and
+# dispatch always run everything. `ansible` is the collection gate
 # (ansible-lint, pins, sanity, changelog, build); `molecule` fans the selected
-# scenarios out over parallel lanes. `all_green` is the one required check and
-# treats a skipped lane as green and a failed one as red.
+# scenarios out over parallel lanes; `bake` builds the selected templates the
+# way the Templates workflow does and publishes nothing.
+#
+# A job that does not run is shown as skipped, and a skipped job proves
+# nothing. So two jobs say what the others mean. `all_green`, the check a
+# merge requires, holds every job to what the plan asked of it: one the plan
+# asked for has to have succeeded, and only one it did not ask for may be
+# skipped. `every changed file is tested` names each changed file that no CI
+# job runs at all, such as a play that needs a Proxmox node, and fails when
+# there is one. It does not block the merge, because CI has no means to run
+# those files: it keeps a pull request from looking tested where it is not.
 name: CI
 on:
   pull_request:
-    branches: [main]
+    branches:
+      - main
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
   schedule:
     - cron: "40 15 * * *"
-permissions: {}
+permissions:
+  contents: none # nothing by default: each job names what it needs
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 env:
-  # The toolchain pins the collection gate and every molecule lane share
-  # (docs/04 §9); the hook versions live in .pre-commit-config.yaml.
+  # The toolchain pins the collection gate, every molecule lane and every
+  # template build share (docs/04 §9); the hook versions live in
+  # .pre-commit-config.yaml.
   ANSIBLE_CORE_PIN: "2.21.5"
   ANSIBLE_LINT_PIN: "26.9.0"
   PREK_PIN: "0.5.5"
@@ -87,24 +101,31 @@ jobs:
       heavy: ${{ steps.lanes.outputs.heavy }}
       scenarios: ${{ steps.lanes.outputs.scenarios }}
       lanes: ${{ steps.lanes.outputs.lanes }}
+      bake: ${{ steps.lanes.outputs.bake }}
     steps:
       - name: Checkout (full history, so the pull request's merge base is present)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Decide the lanes this change needs
+      - name: The planner's own cases hold, and every file in the repository has a rule
+        run: python3 scripts/molecule_lanes.py --self-test
+      - name: Decide what this change needs
         id: lanes
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # pipefail: without it the step would take tee's exit status, and a
+        # planner that fails would leave the step green with no outputs.
         run: |
+          set -o pipefail
           python3 scripts/molecule_lanes.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --lanes "$MOLECULE_LANES" | tee -a "$GITHUB_OUTPUT"
   ansible:
     needs: plan
-    if: needs.plan.outputs.heavy == 'true'
+    # Runs unless the plan said in so many words that the change is documentation only.
+    if: needs.plan.outputs.heavy != 'false'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -162,8 +183,12 @@ jobs:
         run: ansible-galaxy collection build --force --output-path dist/
   molecule:
     needs: plan
+    # Runs unless the plan said in so many words that no scenario is needed.
+    # No name of its own: GitHub shows the name of a skipped matrix job as it
+    # is written, expression and all. Each lane is one string of scenario
+    # names, so a lane that runs is named after them and a skipped job is
+    # named `molecule`.
     if: needs.plan.outputs.lanes != '[]'
-    name: molecule (${{ join(matrix.lane, ', ') }})
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -198,27 +223,116 @@ jobs:
         run: ansible-galaxy collection install --no-cache -r requirements.yml
       - name: Molecule (converge, idempotence, verify, negative)
         env:
-          LANE: ${{ join(matrix.lane, ' ') }}
+          LANE: ${{ matrix.lane }}
         run: |
           for scenario in $LANE; do
             echo "::group::molecule test -s $scenario"
             molecule test -s "$scenario"
             echo "::endgroup::"
           done
+  bake:
+    needs: plan
+    # Runs unless the plan said in so many words that no template is affected.
+    # The steps are the Templates workflow's own, up to the sealed artifact:
+    # the same toolchain, the same play, the same arguments. What differs is
+    # what is left out. Nothing is restored from a cache, nothing is kept and
+    # nothing is published, and the job holds no permission to publish.
+    if: needs.plan.outputs.bake != '[]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        template: ${{ fromJSON(needs.plan.outputs.bake) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the bake toolchain into a venv (root runs it unchanged)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q zstd
+          python3 -m venv build/venv
+          build/venv/bin/pip install --quiet "ansible-core==$ANSIBLE_CORE_PIN"
+          build/venv/bin/ansible-galaxy collection install --no-cache -r requirements.yml -p build/collections
+          mkdir -p build/collections/ansible_collections/get_sybers
+          ln -s "$PWD" build/collections/ansible_collections/get_sybers/lxc
+      - name: Bake ${{ matrix.template }} and publish nothing
+        env:
+          TEMPLATE: ${{ matrix.template }}
+        run: |
+          sudo env "ANSIBLE_COLLECTIONS_PATH=$PWD/build/collections" \
+            build/venv/bin/ansible-playbook playbooks/bake-template.yml \
+            -e "lxc_template_dir=$PWD/templates/$TEMPLATE" -e "lxc_template_workdir=$PWD/build/$TEMPLATE" \
+            -e "lxc_template_depcache_dir=$PWD/build/$TEMPLATE/depcache"
+          sudo chown -R "$(id -u):$(id -g)" "build/$TEMPLATE"
+          cat build/"$TEMPLATE"/*.sha256
+  tested:
+    name: every changed file is tested
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (full history, so the pull request's merge base is present)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Name every changed file that no CI job runs
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/molecule_lanes.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --report --summary "$GITHUB_STEP_SUMMARY"
   all_green:
     name: all_green
     if: ${{ always() }}
-    needs: [lint, plan, ansible, molecule]
+    needs:
+      - lint
+      - plan
+      - ansible
+      - molecule
+      - bake
     runs-on: ubuntu-24.04
-    permissions: {}
+    permissions:
+      contents: none # it reads the other jobs' results and nothing else
     timeout-minutes: 2
+    # One step for each job, so a red all_green names the job it is red for.
+    # A job the plan asked for has to have succeeded. `skipped` is accepted
+    # only where the plan said in so many words that the job is not needed, so
+    # a plan that said nothing at all asks for everything.
     steps:
-      - name: Every required job succeeded
+      - name: lint succeeded
         env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          echo "$RESULTS"
-          if jq -e '[.[] | .result] | any(. == "failure" or . == "cancelled")' <<<"$RESULTS" >/dev/null; then
-            echo "::error::a required job failed or was cancelled"
-            exit 1
-          fi
+          RESULT: ${{ needs.lint.result }}
+        run: test "$RESULT" = success
+      - name: plan succeeded
+        if: ${{ always() }}
+        env:
+          RESULT: ${{ needs.plan.result }}
+        run: test "$RESULT" = success
+      - name: ansible succeeded, or the change is documentation only
+        if: ${{ always() }}
+        env:
+          RESULT: ${{ needs.ansible.result }}
+          EXPECTED: ${{ needs.plan.outputs.heavy != 'false' && 'success' || 'skipped' }}
+        run: test "$RESULT" = "$EXPECTED"
+      - name: molecule succeeded in every lane, or no scenario is affected
+        if: ${{ always() }}
+        env:
+          RESULT: ${{ needs.molecule.result }}
+          EXPECTED: ${{ needs.plan.outputs.lanes != '[]' && 'success' || 'skipped' }}
+        run: test "$RESULT" = "$EXPECTED"
+      - name: bake succeeded for every template, or no template is affected
+        if: ${{ always() }}
+        env:
+          RESULT: ${{ needs.bake.result }}
+          EXPECTED: ${{ needs.plan.outputs.bake != '[]' && 'success' || 'skipped' }}
+        run: test "$RESULT" = "$EXPECTED"

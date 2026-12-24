@@ -7,12 +7,16 @@ Changes to this project are proposed as pull requests on GitHub at
 green on the Version Gate (`lxc-template-pin`) and on `all_green`, merged into
 `main`.
 
-The branch ruleset (`.github/rulesets/main.json`) requires the Version Gate's
-`lxc-template-pin` status check, dismisses stale reviews on push, and asks an
-extra approval for commits not attributed to the pull request's author; it
-sets no approval count of its own. `all_green` (lint, ansible-lint, sanity,
-the Molecule lanes) is the bar a pull request is held to in review even though
-the ruleset does not require it. Branches are named `<type>/<description>`
+The branch ruleset (`.github/rulesets/main.json`) requires two status checks,
+the Version Gate's `lxc-template-pin` and CI's `all_green` (lint, ansible-lint,
+sanity, the Molecule lanes, the template builds); it dismisses stale reviews on
+push and asks an extra approval for commits not attributed to the pull
+request's author, and sets no approval count of its own. The files under
+`.github/rulesets/` take effect only once they are applied on GitHub. A third
+check, `every changed file is tested`, is not required: it fails when a pull
+request changes a file that no CI job runs, and names the file, so that what
+the checks prove is not taken for more than it is. Branches are named
+`<type>/<description>`
 (`feat/gitlab-runner-template`); the pull request title is a Conventional
 Commit (`feat(templates): …`, `fix(lxc_guest): …`), because a squash merge
 uses it as the commit message.
@@ -26,7 +30,9 @@ make conform     # the full local gate: lint, pins, boundary, sanity, molecule, 
 ```
 
 `make conform` runs the same commands CI runs, with the same configuration
-files, so what passes locally passes on the pull request. Every change that
+files, so what passes locally passes on the pull request. CI also builds every
+template whose image the change decides, which takes root on a machine that is
+thrown away afterwards and so is no part of `make conform`. Every change that
 touches a plugin needs a fragment under `changelogs/fragments/`; a change to
 behaviour or an interface updates the documentation under `doc/` and the
 role's `README.md`.
