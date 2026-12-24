@@ -98,6 +98,9 @@ or `.atom`, and is not one of GitLab's reserved project routes. Any other segmen
 and two different names never meet. The `gitconfig` file in `mirror/reports` lists the per-repository `insteadOf` line for each escaped
 name, beside one line per host for all the rest (M5).
 
+The project's description names the upstream and repeats GitHub's description, with the brackets of `[[words]]` and `[wiki_page:words]` put
+apart. GitLab reads both as a link to a wiki page. In the free edition a group has no wiki, and GitLab makes no project for such a description.
+
 ## What is kept
 
 - **Everything, always** (M1): all branches, all tags, full history.

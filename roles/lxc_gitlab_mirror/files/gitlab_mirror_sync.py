@@ -730,6 +730,13 @@ def printable(text: str) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+def without_wiki_links(text: str) -> str:
+    """text with the brackets of [[Page]] and [wiki_page:Page] put apart. GitLab reads both as a link to a wiki page and
+    looks for the wiki of the project's group. In the free edition groups have none, and it fails instead of making the
+    project."""
+    return re.sub(r"\[(?=\[|wiki_page:)", "[ ", text)
+
+
 def log(msg: str) -> None:
     print(printable(msg), flush=True)
 
@@ -1661,7 +1668,7 @@ class Engine:
         if project:
             return project
         namespace = self.gl.group(path.rsplit("/", 1)[0], self.groups, self.group_lock)
-        return self.gl.create_project(path, namespace, f"Read-only mirror of {upstream_url(rid)}. {description}")
+        return self.gl.create_project(path, namespace, f"Read-only mirror of {upstream_url(rid)}. {without_wiki_links(description)}")
 
     def names(self, done: Result, row, path: str, url: str, branch: str, commit: str) -> None:
         """Look up what the repository names at its default branch (D1), when it is near enough to the seed and that
@@ -2260,6 +2267,8 @@ def self_test() -> int:
     status, headers, body = GitHub._split(  # pylint: disable=protected-access
         "HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 42\r\n\r\n[1]")
     check("gh --include split", (status, headers.get("x-ratelimit-remaining"), body), (200, "42", [1]))
+    check("a description's brackets", [without_wiki_links(text) for text in ("the [[Prototype]]", "[[[x]]]", "[wiki_page:home]", "[a] [b](c)")],
+          ["the [ [Prototype]]", "[ [ [x]]]", "[ wiki_page:home]", "[a] [b](c)"])
     if shutil.which("git"):
         engine_rehearsal(check)
     else:
@@ -2326,7 +2335,9 @@ class _FakeGitLab:
     def group(self, *_args) -> int:
         return 1
 
-    def create_project(self, path: str, _namespace: int, _description: str) -> dict:
+    def create_project(self, path: str, _namespace: int, description: str) -> dict:
+        if re.search(r"\[\[(?!http)|\[wiki_page:", description):
+            raise RuntimeError("undefined method `wiki' for an instance of Group")    # as GitLab's free edition says
         self.projects[path] = len(self.projects) + 1
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.root / f"{path}.git")], check=True)
         return {"id": self.projects[path]}
@@ -2486,6 +2497,12 @@ def engine_rehearsal(check) -> None:
             hub.lists["user/starred"].append("fan/later")
             run()
             check("a new star comes in", fetched(), ["github.com/fan/later"])
+
+            commit("fan/brackets", {"README.md": "x\n"})
+            hub.repos["fan/brackets"]["description"] = "Get the [[Prototype]] of an object, see [wiki_page:home]"
+            hub.lists["user/starred"].append("fan/brackets")
+            run()
+            check("a description that reads like a link to a wiki page keeps no repository out", fetched(), ["github.com/fan/brackets"])
 
             commit("acme/lib", {"NEWS": "2.0\n"})
             commit("elsewhere/kept", {"NEWS": "2.0\n"})

@@ -43,3 +43,9 @@ added:
     repositories, GitLab's database, its keys and certificate and the sync state
     live in a directory on the node, and a container destroyed and deployed
     again over it is the same GitLab.
+fixed:
+  - >-
+    ``lxc_gitlab_mirror`` — a repository whose description holds ``[[words]]``
+    comes in like any other. GitLab reads that as a link to a wiki page, and its
+    free edition made no project for such a description, so the repository
+    stayed out.
