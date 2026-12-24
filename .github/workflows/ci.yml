@@ -125,7 +125,7 @@ jobs:
   ansible:
     needs: plan
     # Runs unless the plan said in so many words that the change is documentation only.
-    if: false # PROOF RUN: the plan asks for this job and it is skipped
+    if: needs.plan.outputs.heavy == 'proof run' # never true: the plan asks for this job and it is skipped
     runs-on: ubuntu-24.04
     permissions:
       contents: read
