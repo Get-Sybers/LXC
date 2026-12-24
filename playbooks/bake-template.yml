@@ -85,15 +85,21 @@
         - "{{ lxc_template_workdir }}/rootfs"
     # download.proxmox.com is served over plain HTTP only (HTTPS is the
     # subscription host, enterprise.proxmox.com): the pinned checksum is what
-    # verifies the base, as it is for pveam, and get_url refuses a mismatch.
+    # verifies the base, as it is for pveam, and get_url refuses a mismatch. The
+    # host is now and then out of reach for a moment, which is waited out.
     - name: "Download the base template and verify it against the pinned checksum"
       ansible.builtin.get_url:
         url: "{{ lxc_template_base_url }}"
         dest: "{{ lxc_template_workdir }}/base/{{ lxc_template_base_url | basename }}"
         checksum: "{{ lxc_template_base_checksum }}"
+        timeout: 60
         owner: root
         group: root
         mode: "0644"
+      register: __lxc_bake_base
+      until: __lxc_bake_base is succeeded
+      retries: 5
+      delay: 30
     - name: "Unpack the base rootfs (tar: unarchive cannot preserve numeric owners through zstd)"
       ansible.builtin.command:
         argv:
