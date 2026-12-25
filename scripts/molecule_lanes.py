@@ -22,7 +22,8 @@ given by default:
   gate            a gate job runs with it on the pull request (a lint or tool
                   configuration, a gate's own script): that job is its test
   nothing to run  takes effect in git or on GitHub, not in a job
-  not run by CI   CI has no means to run it: a play that needs a Proxmox node,
+  not run by CI   CI has no means to run it: a play that needs a Proxmox node
+                  and that no scenario runs with stand-ins for one,
                   a workflow that starts on main or on a schedule. ``--report``
                   fails on these and names them, so a pull request never shows
                   them as tested
@@ -33,10 +34,13 @@ Scenario selection keeps no hand-written table. A scenario is affected when a
 file under it changed, or when a role it drives changed — the roles are found
 by scanning the scenario's playbooks for ``get_sybers.lxc.<role>`` references
 and following the same references through those roles' task files (so a change
-to ``lxc_guest`` selects every scenario that includes it). A change to anything
-every scenario shares — the molecule base config and Dockerfile, the collection
-metadata, the pins, this script, the workflow — selects every scenario. A role
-that no scenario drives has no rule: it needs a scenario first.
+to ``lxc_guest`` selects every scenario that includes it). It is affected as
+well when a play it imports whole changed, or a file of the configuration
+template it loads: naming either in a message or a comment does not count. A
+change to anything every scenario shares — the molecule base config and
+Dockerfile, the collection metadata, the pins, this script, the workflow —
+selects every scenario. A role that no scenario drives has no rule: it needs a
+scenario first.
 
 A template is built when a file that decides its image changed: the files the
 Version Gate watches (scripts/check_template_pins.py), so the two never
@@ -68,6 +72,9 @@ from check_template_pins import touched, watched_paths  # noqa: E402  pylint: di
 COLLECTION = Path(__file__).resolve().parent.parent
 REPO = COLLECTION
 ROLE_REF = re.compile(r"get_sybers\.lxc\.([a-z][a-z0-9_]*)")
+# A play a scenario runs, and a file of the configuration template it loads: the value of the key that does it, on its line.
+PLAY_RUN = re.compile(r"^[ -]*(?:ansible\.builtin\.)?import_playbook:.*?\b(playbooks/[\w-]+\.yml)", re.M)
+CONFIG_LOADED = re.compile(r"^[ -]*(?:file|(?:ansible\.builtin\.)?include_vars):.*?\b(inventory/example/[\w./-]+\.yml)", re.M)
 
 # A change under any of these (repo-relative; a trailing slash means a tree)
 # affects every scenario and every template build.
@@ -169,17 +176,19 @@ class Repo:
     """What the checkout holds that decides coverage: scenarios, roles, manifests."""
 
     def __init__(self, scenario_roles_by_name: dict[str, set[str]], roles: set[str],
-                 manifests: dict[str, str], gone: frozenset[str] | None = None):
+                 manifests: dict[str, str], gone: frozenset[str] | None = None, used: dict[str, set[str]] | None = None):
         self.driven = scenario_roles_by_name   # scenario -> the roles it drives, through role-to-role references
         self.scenarios = sorted(scenario_roles_by_name)
         self.roles = roles                     # every role directory
         self.manifests = manifests             # template name -> manifest text
+        self.used = used or {}                 # scenario -> the plays it runs and the configuration it loads
         self.gone = gone                       # None: ask the working tree; a set: exactly these paths are absent
 
     @classmethod
     def read(cls) -> Repo:
         roles, graph = role_graph()
-        return cls({s: scenario_roles(s, roles, graph) for s in scenarios()}, roles, manifests())
+        return cls({s: scenario_roles(s, roles, graph) for s in scenarios()}, roles, manifests(),
+                   used={s: scenario_files(s) for s in scenarios()})
 
     def exists(self, path: str) -> bool:
         if self.gone is not None:
@@ -236,6 +245,18 @@ def scenario_roles(name: str, roles: set[str], graph: dict[str, set[str]]) -> se
     return closure(direct, graph)
 
 
+def files_used(text: str) -> set[str]:
+    return set(PLAY_RUN.findall(text)) | set(CONFIG_LOADED.findall(text))
+
+
+def scenario_files(name: str) -> set[str]:
+    """The plays a scenario runs and the files of the configuration template it loads."""
+    found: set[str] = set()
+    for path in (COLLECTION / "extensions" / "molecule" / name).rglob("*.yml"):
+        found |= files_used(path.read_text(encoding="utf-8"))
+    return found
+
+
 def changed_files(base: str, head: str) -> list[str] | None:
     # --no-renames: a moved file counts where it was and where it is now.
     try:
@@ -278,7 +299,8 @@ def tests_for(path: str, repo: Repo) -> tuple[list[str], list[str], str]:
         if len(parts) >= 4 and parts[2] in repo.driven:
             return [parts[2]], built, ""
         return every, built, "under extensions/molecule and in no scenario, so every scenario runs"
-    return [], built, ""
+    using = [s for s in every if path in repo.used.get(s, ())]
+    return using, built, "with stand-ins for the node: a live node is still its proof" if using else ""
 
 
 def place(path: str, repo: Repo) -> Placed:
@@ -386,6 +408,7 @@ def self_test() -> int:
         {"lxc_guest", "lxc_x", "lxc_orphan"},
         {"x": manifest, "y": manifest.replace("lxc_x", "lxc_y")},
         gone=frozenset({"playbooks/deploy-old.yml", "roles/lxc_x/tasks/old.yml"}),
+        used={"x_negative": {"playbooks/sync-x.yml", "inventory/example/group_vars/all/x.yml"}},
     )
     both, alone = ["default", "x_negative"], ["x_negative"]
     cases = [
@@ -417,6 +440,8 @@ def self_test() -> int:
         ("LICENSE", NO_RUN, [], []),
         ("inventory/secrets/.gitignore", NO_RUN, [], []),
         ("playbooks/deploy-x.yml", UNTESTED, [], []),
+        ("playbooks/sync-x.yml", TESTED, alone, []),                      # a play a scenario runs
+        ("inventory/example/group_vars/all/x.yml", TESTED, alone, []),    # configuration a scenario loads
         ("playbooks/deploy-old.yml", REMOVED, [], []),
         (".github/workflows/templates.yml", UNTESTED, [], []),
         (".github/workflows/links.yml", UNTESTED, [], []),
@@ -445,6 +470,13 @@ def self_test() -> int:
         seen = (got.heavy, got.scenarios, got.bake, len(got.of(UNTESTED) + got.of(NO_RULE)))
         print(("ok  " if seen == expect else "BAD ") + f"{changed}: {seen}")
         bad |= seen != expect
+    # Run or loaded counts; named in a message, a comment or another key does not.
+    named = ("- name: Run the play\n  ansible.builtin.import_playbook: ../../../playbooks/a.yml\n"
+             "        file: \"{{ playbook_dir }}/../../../inventory/example/group_vars/all/b.yml\"\n"
+             "# import_playbook: playbooks/c.yml\n    fail_msg: Run playbooks/d.yml first\n    src: inventory/example/e.yml\n")
+    if files_used(named) != {"playbooks/a.yml", "inventory/example/group_vars/all/b.yml"}:
+        print(f"BAD files used: {sorted(files_used(named))}")
+        bad = 1
     if lanes_of(["a", "b", "c", "d", "e"], 2) != ["a c e", "b d"] or lanes_of([], 4) != [] or lanes_of(["a"], 4) != ["a"]:
         print("BAD lanes")
         bad = 1

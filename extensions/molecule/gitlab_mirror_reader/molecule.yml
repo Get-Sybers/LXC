@@ -1,11 +1,12 @@
 ---
-# lxc_gitlab_mirror `reader` and `reader_keep`: a token that only reads the mirror. gitlab_stand_in.py answers, over
-# TLS, the three calls GitLab's REST API gets from them and writes down each one. Converge issues the token,
-# idempotence proves that a second run asks for none, and verify reads what was asked for, then takes the bot's token
-# away, revokes the reader's and lets it run out. That GitLab itself answers this way is proven against a real one.
+# playbooks/issue-gitlab-mirror-reader.yml itself, run whole and with the values of the configuration template: a token
+# that only reads the mirror. One container is the node and the mirror. pct_stand_in.sh answers the pct commands the play
+# sends, and the docker connection takes the place of pct's. gitlab_stand_in.py answers, over TLS, the three calls GitLab's
+# REST API gets and writes down each one. Converge issues the token, idempotence proves that a second run asks for none,
+# and verify reads what was asked for, holds the configuration template to the role's inputs, then takes the bot's token
+# away, revokes the reader's and lets it run out. That Proxmox and GitLab answer this way is proven on a live node.
 provisioner:
   inventory:
     group_vars:
       all:
         lxc_gitlab_mirror_external_url: https://127.0.0.1:8443
-        lxc_gitlab_mirror_reader_certificate_file: /root/gitlab-mirror.crt

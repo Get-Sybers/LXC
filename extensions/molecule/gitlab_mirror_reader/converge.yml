@@ -1,18 +1,31 @@
 ---
-- name: Converge
-  hosts: all
+- name: The mirror, as the play adds it to its inventory
+  hosts: localhost
+  connection: local
   gather_facts: false
-  become: true
   tasks:
-    - name: Issue the token inside the container
-      ansible.builtin.include_role:
-        name: get_sybers.lxc.lxc_gitlab_mirror
-        tasks_from: reader
-    - name: Keep what goes with it (no 1Password item is named)
-      ansible.builtin.include_role:
-        name: get_sybers.lxc.lxc_gitlab_mirror
-        tasks_from: reader_keep
-      vars:
-        lxc_gitlab_mirror_reader_token: "{{ __lxc_gitlab_mirror_reader_token }}"
-        lxc_gitlab_mirror_reader_expires: "{{ __lxc_gitlab_mirror_reader_expires }}"
-        lxc_gitlab_mirror_reader_certificate: "{{ __lxc_gitlab_mirror_reader_certificate }}"
+    - name: Name it before the play does, so that it has the configuration too
+      ansible.builtin.add_host:
+        name: gitlab-mirror
+        groups: gitlab_mirror
+      changed_when: false
+- name: The configuration `make config` puts in place, and what an operator fills in
+  hosts: localhost:gitlab_mirror
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Load the template of the configuration
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../inventory/example/group_vars/all/gitlab_mirror.yml"
+    - name: Fill in the container and its address
+      ansible.builtin.set_fact:
+        lxc_gitlab_mirror_vmid: 999
+        lxc_gitlab_mirror_external_url: https://127.0.0.1:8443
+        lxc_gitlab_mirror_reader_certificate_file: /root/gitlab-mirror.crt
+# Play variables win over the connection the play itself names, for the node and for the container.
+- name: Run the play
+  ansible.builtin.import_playbook: ../../../playbooks/issue-gitlab-mirror-reader.yml
+  vars:
+    ansible_connection: community.docker.docker
+    ansible_host: lxc-instance
+    ansible_python_interpreter: /usr/bin/python3
