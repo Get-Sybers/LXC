@@ -10,5 +10,6 @@ trivial:
     whose image a change decides (the ``bake`` job: the Templates workflow's own
     steps, publishing nothing), and a check of its own,
     ``every changed file is tested``, names each changed file that no CI job can
-    run. A skipped ``molecule`` job is shown under that name, no longer under the
+    run. A play that a scenario imports whole, and a file of the configuration
+    template that a scenario loads, count as run by that scenario. A skipped ``molecule`` job is shown under that name, no longer under the
     unevaluated expression of its name.

@@ -120,6 +120,6 @@ the playbook through the `group/community.proxmox.proxmox` module-defaults group
 The `gitlab_mirror_negative` Molecule scenario proves `server` stops at the baseline assertion on a guest that carries no marker, before
 any change. The `gitlab_mirror_sync` scenario runs the sync program's self-test on the Debian substrate: the parsers, the path rule, and
 a rehearsal of weekly runs on local repositories proving that a new star, a change and the dependency a change adds come in by themselves,
-that nothing unchanged is fetched, and that a failed or interrupted fetch is made up for. The `gitlab_mirror_reader` scenario issues the
-read-only token against a stand-in for the three GitLab calls it takes: what is asked for, that a second run asks for nothing, and that a
-revoked or expiring token is replaced. GitLab's side is proven on a live node.
+that nothing unchanged is fetched, and that a failed or interrupted fetch is made up for. The `gitlab_mirror_reader` scenario runs
+`playbooks/issue-gitlab-mirror-reader.yml` whole, with the configuration template and stand-ins for `pct` and for the three GitLab calls it
+takes: what is asked for, that a second run asks for nothing, and that a revoked or expiring token is replaced. GitLab's side is proven on a live node.

@@ -34,6 +34,29 @@
           - __gitlab_reader_files.results[0].stat.pw_name == 'root'
           - __gitlab_reader_files.results[1].stat.checksum == __gitlab_reader_files.results[2].stat.checksum
         quiet: true
+    - name: Load the template of the configuration
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../inventory/example/group_vars/all/gitlab_mirror.yml"
+        name: __gitlab_reader_example
+    - name: Load the inputs the role declares
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../roles/lxc_gitlab_mirror/meta/argument_specs.yml"
+        name: __gitlab_reader_specs
+    - name: The template sets inputs the role has, and no others
+      ansible.builtin.assert:
+        that: __unknown | length == 0
+        fail_msg: "inventory/example sets what lxc_gitlab_mirror does not have: {{ __unknown | join(', ') }}"
+        quiet: true
+      vars:
+        __unknown: "{{ __gitlab_reader_example.keys() | difference(__gitlab_reader_options.keys()) }}"
+        __gitlab_reader_options: "{{ __gitlab_reader_specs.argument_specs.values() | map(attribute='options', default={}) | combine }}"
+    - name: Each has the type the role declares
+      ansible.builtin.validate_argument_spec:
+        argument_spec: >-
+          {{ __gitlab_reader_options | dict2items | selectattr('key', 'in', __gitlab_reader_example.keys() | list) | items2dict }}
+        provided_arguments: "{{ __gitlab_reader_example }}"
+      vars:
+        __gitlab_reader_options: "{{ __gitlab_reader_specs.argument_specs.values() | map(attribute='options', default={}) | combine }}"
     - name: Revoke the token
       ansible.builtin.uri:
         url: "{{ lxc_gitlab_mirror_external_url }}/api/v4/personal_access_tokens/self"

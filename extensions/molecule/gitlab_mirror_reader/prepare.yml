@@ -4,6 +4,27 @@
   gather_facts: false
   become: true
   tasks:
+    - name: What the play looks for on a Proxmox node
+      ansible.builtin.file:
+        path: /etc/pve
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Stand in for its container tool
+      ansible.builtin.copy:
+        src: pct_stand_in.sh
+        dest: /usr/sbin/pct
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Stand in for its cluster tool, which knows this node
+      ansible.builtin.copy:
+        content: "#!/bin/sh\nuname -n\n"
+        dest: /usr/sbin/pvecm
+        owner: root
+        group: root
+        mode: "0755"
     - name: The directory the deploy play leaves in the container
       ansible.builtin.file:
         path: /etc/gitlab-mirror
