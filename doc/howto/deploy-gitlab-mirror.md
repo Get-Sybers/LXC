@@ -19,6 +19,7 @@ tokens and arm the weekly timer. What the services do is [`doc/reference/gitlab-
 | `lxc_guest` role | Pulls the image, creates the CT (unprivileged, ownership-marked) with the persistent data as mount point `mp0`, reaches it over `pct exec`, re-asserts the baseline. |
 | `lxc_gitlab_mirror` role + `deploy-gitlab-mirror.yml` | `secrets` reads the credentials from 1Password; `server` writes `gitlab.rb`, reconfigures, creates the `mirror` group and its bot through GitLab's API, stores both tokens, starts `gitlab-mirror-fetch.service` and arms `gitlab-mirror-sync.timer`. |
 | `sync-gitlab-mirror.yml` | Starts a dry run, a full run or one repository by hand. |
+| `issue-gitlab-mirror-reader.yml` | Issues a token that only reads the mirror, for a program that searches it. |
 | `inventory/group_vars/all/gitlab_mirror.yml` | The placement: CT id, `net0`, the external URL, the allowed sources, the data directory or volume, the 1Password items, the schedule, the include and exclude lists. |
 | `inventory/secrets/onepassword.yml` (vaulted) | The access to your 1Password Connect server. The credentials themselves stay in 1Password. |
 
@@ -156,6 +157,33 @@ bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
   or too many failures also open an issue there. GitLab mails it to the group's members once outgoing email is set up
   (`lxc_gitlab_mirror_gitlab_rb_extra`, after the memory lines its default carries), and `lxc_gitlab_mirror_notify_webhook` receives it
   as JSON.
+
+## Let a program search it
+
+A program that searches the mirror, an AI agent for example, gets a token of its own that reads and does not write. Name the 1Password item
+to put it in, in `inventory/group_vars/all/gitlab_mirror.yml`; the play makes the item when there is none:
+
+```yaml
+lxc_gitlab_mirror_reader_item: "<a title for the item>"
+```
+
+```bash
+ansible-playbook playbooks/issue-gitlab-mirror-reader.yml -e @inventory/secrets/onepassword.yml --ask-vault-pass
+```
+
+The Connect token in `onepassword.yml` needs write access to the vault for this. Without an item name the token stays in the container, in
+`/etc/gitlab-mirror/reader-token`, which only root can read. The play changes nothing else in the mirror, and a second run reports `changed=0`.
+
+- **The token** is an access token of the `mirror` group with the scope `read_api` and the role *Reporter*. It is in the item's field
+  `credential`, beside the URL and its last day. It reads every project of the group, **your private repositories among them**, so give it
+  only to a program that may see those.
+- **The certificate** to verify GitLab with is written to `inventory/secrets/gitlab-mirror.crt`, unless it is one Debian trusts. It is no secret.
+- **The firewall:** the program's address has to be in `lxc_gitlab_mirror_allowed_sources`, when that is set.
+- **It lives a year.** Run the play again in its last month and it issues the next one; the old one works until its own end. To end one at
+  once, revoke it in GitLab, in the `mirror` group under **Settings → Access tokens**; the next run of the play issues a new one.
+
+GitLab's free edition [searches code](https://docs.gitlab.com/api/search/) in one project at a time, so a program first finds the project by its
+path, name or description, and then searches in it.
 
 ## Verify
 

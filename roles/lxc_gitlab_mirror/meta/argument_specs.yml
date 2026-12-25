@@ -676,6 +676,85 @@ argument_specs:
       lxc_gitlab_mirror_state_dir:
         type: "str"
         required: false
+  reader:
+    short_description: "Issue a token that reads the mirror and writes nothing, inside the CT."
+    description:
+      - >-
+        Runs inside the CT (over proxmox_pct_remote), after server has. The mirror's bot issues an access token of the mirror group through
+        GitLab's REST API, with the scope read_api and the role Reporter, when there is none, it is revoked or it expires soon. It is kept
+        root-only in the config directory and left in memory, with its last day and GitLab's certificate, for reader_keep. A second run
+        changes nothing. The deploy play does not run it.
+    options:
+      lxc_gitlab_mirror_external_url:
+        type: "str"
+        required: true
+        description: "The https:// URL the mirror is reached at."
+      lxc_gitlab_mirror_config_dir:
+        type: "str"
+        required: false
+        default: "/etc/gitlab-mirror"
+      lxc_gitlab_mirror_group_path:
+        type: "str"
+        required: false
+        default: "mirror"
+        description: "The group whose projects the token reads."
+      lxc_gitlab_mirror_reader_name:
+        type: "str"
+        required: false
+        default: "mirror-reader"
+        description: "What GitLab lists the token as, in the group's Settings > Access tokens."
+      lxc_gitlab_mirror_reader_token_days:
+        type: "int"
+        required: false
+        default: 364
+        description: "Lifetime of the token (GitLab's ceiling is 365)."
+      lxc_gitlab_mirror_reader_token_renew_days:
+        type: "int"
+        required: false
+        default: 30
+        description: "Issue a new token when the current one has fewer days left than this. The old one works until its own end."
+  reader_keep:
+    short_description: "Put the reader's token in 1Password and GitLab's certificate in a file, on the node."
+    description:
+      - >-
+        Runs on the node after reader, whose results the play hands over. The token goes into a 1Password item through
+        lxc_onepassword_item, which takes onepassword_host, onepassword_vault_id and onepassword_token with write access to the vault.
+    options:
+      lxc_gitlab_mirror_reader_token:
+        type: "str"
+        required: true
+        no_log: true
+        description: "SECRET: the token reader issued."
+      lxc_gitlab_mirror_reader_expires:
+        type: "str"
+        required: true
+        description: "The token's last day, YYYY-MM-DD."
+      lxc_gitlab_mirror_reader_certificate:
+        type: "str"
+        required: true
+        description: "The certificate GitLab is verified with (PEM); empty when it is one Debian trusts, and no file is written."
+      lxc_gitlab_mirror_reader_item:
+        type: "str"
+        required: false
+        default: ""
+        description: >-
+          Title of the 1Password item that gets the token (field credential). Empty: the token stays in the container only.
+      lxc_gitlab_mirror_reader_certificate_file:
+        type: "str"
+        required: false
+        description: "Where the certificate is written. Computed default: secrets/gitlab-mirror.crt in the inventory directory."
+      lxc_gitlab_mirror_reader_name:
+        type: "str"
+        required: false
+        default: "mirror-reader"
+      lxc_gitlab_mirror_external_url:
+        type: "str"
+        required: true
+        description: "The https:// URL the mirror is reached at; it is noted beside the token."
+      lxc_gitlab_mirror_config_dir:
+        type: "str"
+        required: false
+        default: "/etc/gitlab-mirror"
   remove:
     short_description: >-
       Tear the GitLab mirror LXC down through lxc_guest (opt-in: lxc_guest_confirm_destroy=true). Its repository volume goes with

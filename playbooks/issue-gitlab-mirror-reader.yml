@@ -1,0 +1,50 @@
+---
+# Issue a token that only reads the GitLab mirror deploy-gitlab-mirror.yml
+# created, for a program that searches it. Play 1 reaches the running CT through
+# lxc_guest's connect (pct exec, never SSH); play 2 has the mirror's bot issue the
+# token through GitLab's API; play 3 puts it in the 1Password item the inventory
+# names (lxc_gitlab_mirror_reader_item), and the certificate in inventory/secrets/.
+# Nothing else in the mirror changes. Run ON the node that hosts the CT. No PVE
+# API call is made.
+#
+#   ansible-playbook playbooks/issue-gitlab-mirror-reader.yml \
+#     -e @inventory/secrets/onepassword.yml --ask-vault-pass
+#
+# A second run reports changed=0. The token lives a year: run the play again in its
+# last month (lxc_gitlab_mirror_reader_token_renew_days) and it issues the next one.
+# The old one goes on working until its own end.
+- name: "Reach the running GitLab mirror LXC"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: "Node admission gate"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_preflight
+    - name: "Add the GitLab mirror CT to the play inventory"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: connect
+- name: "Issue the token inside the LXC"
+  hosts: gitlab_mirror
+  gather_facts: false
+  tasks:
+    - name: "A token of the mirror group that reads and does not write"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: reader
+- name: "Keep the token and the certificate"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: "The token into 1Password, the certificate into a file"
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: reader_keep
+      vars:
+        # What `reader` left in memory for this step.
+        __reader: "{{ hostvars[groups['gitlab_mirror'] | first] }}"
+        lxc_gitlab_mirror_reader_token: "{{ __reader.__lxc_gitlab_mirror_reader_token }}"
+        lxc_gitlab_mirror_reader_expires: "{{ __reader.__lxc_gitlab_mirror_reader_expires }}"
+        lxc_gitlab_mirror_reader_certificate: "{{ __reader.__lxc_gitlab_mirror_reader_certificate }}"

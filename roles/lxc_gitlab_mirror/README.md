@@ -37,6 +37,8 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 | `connect` | node | add the running CT to `gitlab_mirror` through `lxc_guest` (no ensure path) |
 | `server` | inside the CT | assert the markers, the baked programs, the inputs and that the data path is a mount point; open HTTPS to the allowed sources; place or generate the certificate; write `gitlab.rb` and reconfigure when it changed; create the `mirror` group, its bot and the bot's token through GitLab's REST API; store the GitHub token; write `config.json` and the schedule; start the fetch service and the timer; verify GitLab, both tokens, the fetch service and the timer |
 | `sync` | inside the CT | start `run`, `dry-run` or `repo` (one repository) through `gitlab-mirror-sync@.service` |
+| `reader` | inside the CT | have the bot issue an access token of the `mirror` group that reads and does not write (scope `read_api`, role Reporter), when there is none, it is revoked or it expires soon; keep it root-only; check what it may do |
+| `reader_keep` | node | put that token in the 1Password item the inventory names, through `lxc_onepassword_item`, and GitLab's certificate in `inventory/secrets/gitlab-mirror.crt` |
 | `remove` | node | `lxc_guest` `remove` with this role's placement (needs `-e lxc_guest_confirm_destroy=true`); a data volume goes with it, a node directory stays |
 
 ## Inputs (selected — full list in `meta/argument_specs.yml`)
@@ -65,18 +67,20 @@ or without the `gitlab-mirror` template marker at this role's version, and does 
 | `lxc_gitlab_mirror_include` / `_exclude` / `_release_include` | `[]` | `host/owner/name` (globs allowed): always mirrored / never mirrored / release files copied too. |
 | `lxc_gitlab_mirror_github_token_item` / `_root_password_item` | `""` | The 1Password items that hold the read-only GitHub token and GitLab's initial administrator password; `_field` names another field than `password`. |
 | `lxc_gitlab_mirror_github_token` / `_root_password` | `""` | **Secret.** The values themselves, from a vaulted file, for a site without 1Password. |
+| `lxc_gitlab_mirror_reader_item` | `""` | The 1Password item that gets the token `playbooks/issue-gitlab-mirror-reader.yml` issues. Empty: it stays in the CT. |
+| `lxc_gitlab_mirror_reader_name` / `_token_days` / `_token_renew_days` | `mirror-reader` / `364` / `30` | What GitLab lists that token as, how long it lives, and from how many days before its end the play issues the next. |
 | `lxc_gitlab_mirror_tls_cert` / `_key` / `_ca` | `""` | A certificate for the host (PEM); empty generates a self-signed one the sync service trusts. |
 
 ## Dependencies
 
-None declared. `lxc_guest` (`container.yml`, `connect.yml`, `remove.yml`) and `lxc_onepassword_item` (`secrets.yml`) are composed at the point of need. PVE API auth is supplied by
+None declared. `lxc_guest` (`container.yml`, `connect.yml`, `remove.yml`) and `lxc_onepassword_item` (`secrets.yml`, `reader_keep.yml`) are composed at the point of need. PVE API auth is supplied by
 the playbook through the `group/community.proxmox.proxmox` module-defaults group reading the documented `PROXMOX_*` environment variables.
 
 ## Usage
 
 [`playbooks/deploy-gitlab-mirror.yml`](../../playbooks/deploy-gitlab-mirror.yml) wires the three plays together, and
-[`playbooks/sync-gitlab-mirror.yml`](../../playbooks/sync-gitlab-mirror.yml) starts a dry run, a run or one repository by hand; the
-operator procedure is [`doc/howto/deploy-gitlab-mirror.md`](../../doc/howto/deploy-gitlab-mirror.md).
+[`playbooks/sync-gitlab-mirror.yml`](../../playbooks/sync-gitlab-mirror.yml) starts a dry run, a run or one repository by hand;
+[`playbooks/issue-gitlab-mirror-reader.yml`](../../playbooks/issue-gitlab-mirror-reader.yml) issues a read-only token; the operator procedure is [`doc/howto/deploy-gitlab-mirror.md`](../../doc/howto/deploy-gitlab-mirror.md).
 
 ## Behaviour and security
 
@@ -94,6 +98,9 @@ operator procedure is [`doc/howto/deploy-gitlab-mirror.md`](../../doc/howto/depl
   groups, is Owner of the `mirror` group only, and its token cannot write to a repository. `server` reaches GitLab's administrator API with a
   token that lives one day, issued by `gitlab-rails runner` straight into a `no_log` task, never a file, and revoked at the end of `bot.yml`
   whatever happens.
+- **A token for others to read with.** The bot's token stays in the CT. A program that searches the mirror gets one of its own from the
+  `reader` entry point, which the deploy play never runs. It reads every project of the `mirror` group, your private repositories among
+  them, through the API and over `git clone`; it writes to none. The bot issues it, so no administrator token is made for it.
 - **Read-only towards the world.** Neither program has a command that writes to an upstream, the GitHub token has read permissions only, and
   `server` switches GitLab's own push mirroring off for the whole instance.
 - **GitLab's internals.** The fetch program calls the methods GitLab's importers call, which are not a public API. The image pins the GitLab
@@ -113,4 +120,6 @@ operator procedure is [`doc/howto/deploy-gitlab-mirror.md`](../../doc/howto/depl
 The `gitlab_mirror_negative` Molecule scenario proves `server` stops at the baseline assertion on a guest that carries no marker, before
 any change. The `gitlab_mirror_sync` scenario runs the sync program's self-test on the Debian substrate: the parsers, the path rule, and
 a rehearsal of weekly runs on local repositories proving that a new star, a change and the dependency a change adds come in by themselves,
-that nothing unchanged is fetched, and that a failed or interrupted fetch is made up for. GitLab's side is proven on a live node.
+that nothing unchanged is fetched, and that a failed or interrupted fetch is made up for. The `gitlab_mirror_reader` scenario issues the
+read-only token against a stand-in for the three GitLab calls it takes: what is asked for, that a second run asks for nothing, and that a
+revoked or expiring token is replaced. GitLab's side is proven on a live node.

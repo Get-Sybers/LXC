@@ -40,6 +40,10 @@ lxc_gitlab_mirror_reference_depth: 1
 # when the values come from a vaulted file instead (inventory/secrets/README.md).
 lxc_gitlab_mirror_github_token_item: ""
 lxc_gitlab_mirror_root_password_item: ""
+# Only for a program that searches the mirror: the 1Password item (its title) that
+# playbooks/issue-gitlab-mirror-reader.yml puts a read-only token of the mirror in.
+# It makes the item when there is none. Empty: the token stays in the container.
+lxc_gitlab_mirror_reader_item: ""
 # When the weekly run starts (systemd OnCalendar), in UTC unless a time zone is
 # named at its end, e.g. "Sun *-*-* 03:00:00 Europe/Oslo".
 lxc_gitlab_mirror_schedule: "Sun *-*-* 03:00:00"

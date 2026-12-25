@@ -1,0 +1,143 @@
+---
+# Runs INSIDE the running CT over proxmox_pct_remote: a token for a program that
+# searches the mirror and changes nothing. It is an access token of the mirror
+# group, with GitLab's scope read_api and the role Reporter, so it reads every
+# project of the group and writes to none. The bot, the group's Owner, issues it
+# through GitLab's REST API (premise rule 7). GitLab shows a token once, so it is
+# kept beside the bot's own, root-only, and a new one is issued only when it is
+# missing, revoked or about to expire. playbooks/issue-gitlab-mirror-reader.yml
+# runs this, and reader_keep after it; the deploy play does not.
+- name: "reader | Stat the bot's token and the certificate GitLab is verified with"
+  ansible.builtin.stat:
+    path: "{{ lxc_gitlab_mirror_config_dir }}/{{ item }}"
+  register: __lxc_gitlab_mirror_reader_files
+  loop:
+    - gitlab-token
+    - gitlab-ca.pem
+    - reader-token
+- name: "reader | The mirror has been deployed"
+  ansible.builtin.assert:
+    that: __lxc_gitlab_mirror_reader_files.results[0].stat.exists
+    fail_msg: >-
+      {{ lxc_gitlab_mirror_config_dir }}/gitlab-token is absent: the mirror's bot issues the reader's token, and this
+      container has no bot yet. Run playbooks/deploy-gitlab-mirror.yml first.
+    quiet: true
+- name: "reader | Name the API, and the certificate when Debian does not trust it by itself"
+  ansible.builtin.set_fact:
+    __lxc_gitlab_mirror_reader_api: "{{ lxc_gitlab_mirror_external_url | regex_replace('/$', '') }}/api/v4"
+    __lxc_gitlab_mirror_reader_ca: >-
+      {{ (lxc_gitlab_mirror_config_dir ~ '/gitlab-ca.pem') if __lxc_gitlab_mirror_reader_files.results[1].stat.exists else '' }}
+- name: "reader | Read the bot's token (secret)"
+  ansible.builtin.slurp:
+    src: "{{ lxc_gitlab_mirror_config_dir }}/gitlab-token"
+  register: __lxc_gitlab_mirror_reader_bot
+  no_log: true
+- name: "reader | Read the reader's token (secret)"
+  ansible.builtin.slurp:
+    src: "{{ lxc_gitlab_mirror_config_dir }}/reader-token"
+  register: __lxc_gitlab_mirror_reader_kept
+  when: __lxc_gitlab_mirror_reader_files.results[2].stat.exists
+  no_log: true
+- name: "reader | Ask GitLab about it"
+  ansible.builtin.uri:
+    url: "{{ __lxc_gitlab_mirror_reader_api }}/personal_access_tokens/self"
+    headers:
+      PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_reader_kept.content | b64decode | trim }}"
+    ca_path: "{{ __lxc_gitlab_mirror_reader_ca or omit }}"
+    status_code:
+      - 200
+      - 401
+      - 403
+  register: __lxc_gitlab_mirror_reader_self
+  when: __lxc_gitlab_mirror_reader_files.results[2].stat.exists
+  check_mode: false
+  no_log: true
+- name: "reader | Issue a token when there is none, it is revoked, or it expires soon (secret)"
+  ansible.builtin.uri:
+    url: "{{ __lxc_gitlab_mirror_reader_api }}/groups/{{ lxc_gitlab_mirror_group_path | urlencode }}/access_tokens"
+    method: POST
+    headers:
+      PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_reader_bot.content | b64decode | trim }}"
+    ca_path: "{{ __lxc_gitlab_mirror_reader_ca or omit }}"
+    body_format: json
+    body:
+      name: "{{ lxc_gitlab_mirror_reader_name }}"
+      # Reads through the API and clones over HTTPS. It writes through neither.
+      scopes:
+        - read_api
+      # Reporter, the lowest role that sees the code of a private project.
+      access_level: 20
+      expires_at: "{{ '%Y-%m-%d' | strftime(now(utc=true).timestamp() + lxc_gitlab_mirror_reader_token_days | int * 86400) }}"
+    status_code:
+      - 201
+  when: >-
+    not __lxc_gitlab_mirror_reader_files.results[2].stat.exists
+    or __lxc_gitlab_mirror_reader_self.status != 200
+    or not (__lxc_gitlab_mirror_reader_self.json.active | default(false) | bool)
+    or (__lxc_gitlab_mirror_reader_self.json.expires_at | default('1970-01-01', true))
+       < ('%Y-%m-%d' | strftime(now(utc=true).timestamp() + lxc_gitlab_mirror_reader_token_renew_days | int * 86400))
+  register: __lxc_gitlab_mirror_reader_new
+  changed_when: true
+  no_log: true
+- name: "reader | Store the new token (secret; root-only)"
+  ansible.builtin.copy:
+    content: "{{ __lxc_gitlab_mirror_reader_new.json.token }}\n"
+    dest: "{{ lxc_gitlab_mirror_config_dir }}/reader-token"
+    owner: root
+    group: root
+    mode: "0600"
+  when: (__lxc_gitlab_mirror_reader_new.status | default(0)) == 201
+  no_log: true
+- name: "reader | Keep the token for the checks and for the node's step, in memory (secret)"
+  ansible.builtin.set_fact:
+    __lxc_gitlab_mirror_reader_token: >-
+      {{ __lxc_gitlab_mirror_reader_new.json.token if (__lxc_gitlab_mirror_reader_new.status | default(0)) == 201
+         else __lxc_gitlab_mirror_reader_kept.content | b64decode | trim }}
+  no_log: true
+- name: "reader | Ask GitLab what the token may do"
+  ansible.builtin.uri:
+    url: "{{ __lxc_gitlab_mirror_reader_api }}/personal_access_tokens/self"
+    headers:
+      PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_reader_token }}"
+    ca_path: "{{ __lxc_gitlab_mirror_reader_ca or omit }}"
+  register: __lxc_gitlab_mirror_reader_verify
+  changed_when: false
+  check_mode: false
+  no_log: true
+- name: "reader | Ask it for the group"
+  ansible.builtin.uri:
+    url: "{{ __lxc_gitlab_mirror_reader_api }}/groups/{{ lxc_gitlab_mirror_group_path | urlencode }}?with_projects=false"
+    headers:
+      PRIVATE-TOKEN: "{{ __lxc_gitlab_mirror_reader_token }}"
+    ca_path: "{{ __lxc_gitlab_mirror_reader_ca or omit }}"
+    status_code:
+      - 200
+      - 401
+      - 403
+      - 404
+  register: __lxc_gitlab_mirror_reader_group
+  changed_when: false
+  check_mode: false
+  no_log: true
+- name: "reader | It reads the mirror and can do nothing else"
+  ansible.builtin.assert:
+    that:
+      - __lxc_gitlab_mirror_reader_verify.json.scopes == ['read_api']
+      - __lxc_gitlab_mirror_reader_group.status == 200
+    fail_msg: >-
+      The token '{{ lxc_gitlab_mirror_reader_name }}' has the scopes {{ __lxc_gitlab_mirror_reader_verify.json.scopes | default([]) }}
+      (read_api expected) and got HTTP {{ __lxc_gitlab_mirror_reader_group.status }} for the group {{ lxc_gitlab_mirror_group_path }}.
+      Revoke it in GitLab (the group's Settings > Access tokens) and run this play again: it issues a new one.
+    success_msg: >-
+      The token '{{ lxc_gitlab_mirror_reader_name }}' reads the group {{ lxc_gitlab_mirror_group_path }} until
+      {{ __lxc_gitlab_mirror_reader_verify.json.expires_at }}.
+    quiet: true
+- name: "reader | Read the certificate its holder verifies GitLab with (public)"
+  ansible.builtin.slurp:
+    src: "{{ __lxc_gitlab_mirror_reader_ca }}"
+  register: __lxc_gitlab_mirror_reader_cert
+  when: __lxc_gitlab_mirror_reader_ca | length > 0
+- name: "reader | Leave what goes with the token to the node's step"
+  ansible.builtin.set_fact:
+    __lxc_gitlab_mirror_reader_expires: "{{ __lxc_gitlab_mirror_reader_verify.json.expires_at }}"
+    __lxc_gitlab_mirror_reader_certificate: "{{ __lxc_gitlab_mirror_reader_cert.content | default('') | b64decode }}"

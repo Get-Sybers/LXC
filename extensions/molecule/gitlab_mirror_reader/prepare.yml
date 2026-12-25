@@ -1,0 +1,65 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The directory the deploy play leaves in the container
+      ansible.builtin.file:
+        path: /etc/gitlab-mirror
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+    - name: GitLab's own certificate, as the role signs one
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:2048
+          - -nodes
+          - -days
+          - "2"
+          - -subj
+          - /CN=127.0.0.1
+          - -addext
+          - subjectAltName=IP:127.0.0.1
+          - -keyout
+          - /root/stand-in.key
+          - -out
+          - /etc/gitlab-mirror/gitlab-ca.pem
+        creates: /etc/gitlab-mirror/gitlab-ca.pem
+    - name: The bot's token, which the deploy play stores
+      ansible.builtin.copy:
+        content: "stand-in-bot\n"
+        dest: /etc/gitlab-mirror/gitlab-token
+        owner: root
+        group: root
+        mode: "0600"
+    - name: The stand-in for GitLab
+      ansible.builtin.copy:
+        src: gitlab_stand_in.py
+        dest: /usr/local/lib/gitlab_stand_in.py
+        owner: root
+        group: root
+        mode: "0644"
+    - name: Start it (the substrate has no systemd)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -I
+          - /usr/local/lib/gitlab_stand_in.py
+          - /etc/gitlab-mirror/gitlab-ca.pem
+          - /root/stand-in.key
+          - stand-in-bot
+          - /root/asked.jsonl
+      async: 1800
+      poll: 0
+      changed_when: true
+    - name: It listens
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8443
+        timeout: 30
