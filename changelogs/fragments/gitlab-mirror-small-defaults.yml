@@ -1,0 +1,10 @@
+---
+changed:
+  - >-
+    lxc_gitlab_mirror - the container is two cores and 6144 MB by default (it was four
+    and 8192), with what GitLab asks for on a memory-constrained machine: one Puma
+    process (``lxc_gitlab_mirror_puma_workers`` is 0) and, as the default of
+    ``lxc_gitlab_mirror_gitlab_rb_extra``, Ruby and Gitaly handing freed memory back at
+    once. Measured on a live mirror, where 4096 MB was too little to fetch in. A
+    deployment that relied on the old defaults is resized and reconfigured by its next
+    deploy; set the three variables in the inventory to keep what it has.

@@ -28,10 +28,15 @@ lxc_gitlab_mirror_storage: "{{ lxc_storage }}"
 # The rootfs carries GitLab's application, its logs and its caches. Everything
 # that has to outlive the CT lives under the data path below.
 lxc_gitlab_mirror_rootfs_gb: 64
-# GitLab's single-node baseline is 8 vCPU / 16 GB and it runs in 8 GB; for one
-# user with the bundled monitoring off, 4 vCPU and 8 GB is the starting point.
-lxc_gitlab_mirror_cores: 4
-lxc_gitlab_mirror_memory_mb: 8192
+# Small on purpose; the settings for a small machine are further down. Measured
+# on a live mirror of about 19,000 repositories: GitLab holds 3.5 GiB before it
+# fetches anything and uses half a core on average, fetching included. 4096 MB
+# is too little: under load the kernel killed the fetch service every few
+# minutes and the run ended. 6144 MB leaves room to fetch; where memory is not
+# short, 8192 or more keeps the peaks of the largest repositories clear of the
+# limit (doc/howto/deploy-gitlab-mirror.md, "How big to make it").
+lxc_gitlab_mirror_cores: 2
+lxc_gitlab_mirror_memory_mb: 6144
 # Full Proxmox net0 string. A fixed address suits a service others clone from:
 # e.g. "name=eth0,bridge=vmbr0,ip=192.0.2.180/24,gw=192.0.2.1".
 lxc_gitlab_mirror_net0: "name=eth0,bridge={{ lxc_bridge }},ip=dhcp"
@@ -163,9 +168,11 @@ lxc_gitlab_mirror_firewall_allow:
   - proto: tcp
     port: "{{ lxc_gitlab_mirror_port }}"
     comment: "GitLab HTTPS"
-# Sized for one user on 8 GB: two Puma workers, a smaller Sidekiq, no bundled
-# Prometheus stack.
-lxc_gitlab_mirror_puma_workers: 2
+# What GitLab's page on memory-constrained environments asks for
+# (docs.gitlab.com/omnibus/settings/memory_constrained_envs): one Puma process
+# with no workers beside it, a smaller Sidekiq, no bundled Prometheus stack.
+# One person browses the mirror; a site with many raises the workers.
+lxc_gitlab_mirror_puma_workers: 0
 lxc_gitlab_mirror_sidekiq_concurrency: 10
 lxc_gitlab_mirror_time_zone: UTC
 # Whether a database commit waits for the disk. "off" may lose the last moments
@@ -195,8 +202,19 @@ lxc_gitlab_mirror_fsck_ignore:
   - nullSha1
   - treeNotSorted
   - zeroPaddedDate
-# Further gitlab.rb lines, appended verbatim (Ruby). Never a secret here.
-lxc_gitlab_mirror_gitlab_rb_extra: ""
+# Further gitlab.rb lines, appended verbatim (Ruby). Never a secret here. The
+# default is the rest of what that page asks for, which has no variable of its
+# own yet: Ruby and Gitaly hand freed memory back after a second, and Gitaly
+# forks two processes at a time at most. Lines of a site's own (outgoing mail,
+# say) replace the default, so a site that wants both repeats these.
+lxc_gitlab_mirror_gitlab_rb_extra: |
+  gitlab_rails['env'] = {
+    'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
+  }
+  gitaly['env'] = {
+    'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000',
+    'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2'
+  }
 # The group every mirror project lives under, and the bot that writes it.
 lxc_gitlab_mirror_group_path: mirror
 lxc_gitlab_mirror_bot_username: mirror-bot
