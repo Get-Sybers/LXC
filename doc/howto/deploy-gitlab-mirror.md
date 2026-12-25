@@ -89,6 +89,31 @@ issues the bot's token. Last, it stores the GitHub token, writes the configurati
 verifies GitLab's readiness, the bot's access, that GitHub accepts the token, that GitLab can fetch, and the timer. A second run reports
 `changed=0`.
 
+### How big to make it
+
+The defaults are small on purpose: two cores and 6144 MB, with what GitLab asks for on a
+[memory-constrained machine](https://docs.gitlab.com/omnibus/settings/memory_constrained_envs/): one Puma process, and Ruby and Gitaly
+handing freed memory back at once. They were measured on a live mirror of about 19,000 repositories. The figures are the container's memory
+use as Proxmox graphs it. That leaves out file cache and the database's shared memory (0.2 to 1 GiB), which the limit has to hold as well.
+
+| Measured | Memory use |
+| --- | --- |
+| GitLab up with the defaults, nothing fetching | 3.3 GiB |
+| The same with two Puma workers and without the memory lines | 4.0 GiB |
+| Fetching with room to spare (eight cores, 16 GB, two Puma workers), on average | 5.6 GiB |
+| Fetching: nine minutes in ten stayed under | 6.2 to 6.5 GiB |
+| Fetching: the highest minute of a day | 6.9 GiB |
+| Fetching: the highest half hour of a day and a half | 8.6 GiB |
+
+- **4096 MB is too little.** GitLab was at the limit within ten minutes of fetching. The kernel then killed the fetch service ten times in
+  23 minutes, and the run ended because the service had not answered for 15 minutes. Nothing was lost: a fetch that is cut off is asked again.
+- **Two cores are enough.** The mirror used half a core on average, fetching included. More cores shorten the bursts.
+- **6144 MB leaves room to fetch, not for every peak.** By these figures the largest repositories can still reach the limit. Where memory is
+  not short, set `lxc_gitlab_mirror_memory_mb` to 8192 or more. The limit is a ceiling, not a reservation: what the mirror does not use
+  stays with the node.
+- **A changed size is applied to the running container** by the next run of the deploy play, without a restart. A changed GitLab setting
+  (`lxc_gitlab_mirror_puma_workers`, `lxc_gitlab_mirror_gitlab_rb_extra`) also reconfigures GitLab, which restarts the services it touches.
+
 ## Step 4 — Dry run, then the first run
 
 A dry run lists the seed (what you own, what you starred, what the accounts you follow own and starred) per tier, with the sizes GitHub
@@ -129,7 +154,8 @@ bandwidth too, add `rate=<megabytes a second>` to `lxc_gitlab_mirror_net0`.
 - **The weekly report:** `mirror/reports`, `latest.md` and `reports/<date>.md`: repositories added and why, updated, failed, gone and
   skipped, storage, unresolved references (`unresolved.txt`), forks (`forks.txt`), token expiry. A failed run, a damaged repository, an expiring token
   or too many failures also open an issue there. GitLab mails it to the group's members once outgoing email is set up
-  (`lxc_gitlab_mirror_gitlab_rb_extra`), and `lxc_gitlab_mirror_notify_webhook` receives it as JSON.
+  (`lxc_gitlab_mirror_gitlab_rb_extra`, after the memory lines its default carries), and `lxc_gitlab_mirror_notify_webhook` receives it
+  as JSON.
 
 ## Verify
 

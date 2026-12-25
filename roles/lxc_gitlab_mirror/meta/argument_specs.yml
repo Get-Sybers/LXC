@@ -77,11 +77,14 @@ argument_specs:
       lxc_gitlab_mirror_cores:
         type: "int"
         required: false
-        default: 4
+        default: 2
+        description: "Cores. The mirror uses half a core on average, fetching included."
       lxc_gitlab_mirror_memory_mb:
         type: "int"
         required: false
-        default: 8192
+        default: 6144
+        description: >-
+          Memory limit in MB. 4096 is too little to fetch in; 8192 or more keeps the largest repositories clear of the limit.
       lxc_gitlab_mirror_net0:
         type: "str"
         required: false
@@ -413,7 +416,8 @@ argument_specs:
       lxc_gitlab_mirror_puma_workers:
         type: "int"
         required: false
-        default: 2
+        default: 0
+        description: "Puma workers. 0 is one process with no workers beside it, GitLab's setting for a memory-constrained machine."
       lxc_gitlab_mirror_sidekiq_concurrency:
         type: "int"
         required: false
@@ -425,8 +429,17 @@ argument_specs:
       lxc_gitlab_mirror_gitlab_rb_extra:
         type: "str"
         required: false
-        default: ""
-        description: "Further gitlab.rb lines (Ruby), appended verbatim. Never a secret."
+        default: |
+          gitlab_rails['env'] = {
+            'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
+          }
+          gitaly['env'] = {
+            'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000',
+            'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2'
+          }
+        description: >-
+          Further gitlab.rb lines (Ruby), appended verbatim. Never a secret. The default is GitLab's memory settings that have no
+          variable of their own; lines of a site's own replace it, so a site that wants both repeats them.
       lxc_gitlab_mirror_group_path:
         type: "str"
         required: false
