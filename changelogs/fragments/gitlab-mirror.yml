@@ -59,6 +59,13 @@ added:
     ``lxc_gitlab_mirror`` — the project of a repository that is renamed after it
     was mirrored moves to the new name with its history. It was fetched a second
     time, and kept twice.
+  - >-
+    ``lxc_gitlab_mirror`` — a token that only reads the mirror, for a program
+    that searches it: ``playbooks/issue-gitlab-mirror-reader.yml`` has the
+    mirror's bot issue an access token of the group (``read_api``, Reporter),
+    puts it in the 1Password item ``lxc_gitlab_mirror_reader_item`` names, and
+    GitLab's certificate in ``inventory/secrets/gitlab-mirror.crt``. The deploy
+    play issues none.
 fixed:
   - >-
     ``lxc_gitlab_mirror`` — nothing is fetched or looked up again for nothing: a

@@ -1,0 +1,71 @@
+---
+# Node side, after `reader` has run in the CT: the token goes into the 1Password
+# item the inventory names, through the Connect server's API (premise rule 7),
+# and the certificate, which is public, into a file. The token is on no disk of
+# the node.
+# Not no_log: the conditions name the variables, never their values, and a hidden
+# message would leave the operator with nothing to act on.
+- name: "reader_keep | The token was handed over, and the access to the Connect server with it"
+  ansible.builtin.assert:
+    that:
+      - lxc_gitlab_mirror_reader_token | length > 0
+      - (lxc_gitlab_mirror_reader_item | length == 0) or (onepassword_host | default('') | length > 0)
+      - (lxc_gitlab_mirror_reader_item | length == 0) or (onepassword_vault_id | default('') | length > 0)
+      - (lxc_gitlab_mirror_reader_item | length == 0) or (onepassword_token | default('') | length > 0)
+    fail_msg: >-
+      Either `reader` has not run in this play, or the token belongs in the 1Password item '{{ lxc_gitlab_mirror_reader_item }}' and
+      writing it takes onepassword_host, onepassword_vault_id and onepassword_token: pass the vaulted file with
+      -e @inventory/secrets/onepassword.yml (inventory/secrets/README.md).
+    quiet: true
+# The upsert reports a change whenever the server adds something of its own to an
+# item, a date for one, so the item is looked at first and left alone when it
+# holds this token. An item that is not there yet, or a server that does not
+# answer, goes on to the upsert, which says what is wrong.
+- name: "reader_keep | Look at what 1Password holds (secret)"
+  onepassword.connect.field_info:
+    hostname: "{{ onepassword_host }}"
+    token: "{{ onepassword_token }}"
+    vault: "{{ onepassword_vault_id }}"
+    item: "{{ lxc_gitlab_mirror_reader_item }}"
+    field: credential
+  register: __lxc_gitlab_mirror_reader_held
+  when: lxc_gitlab_mirror_reader_item | length > 0
+  failed_when: false
+  check_mode: false
+  no_log: true
+- name: "reader_keep | Put the token in 1Password (secret)"
+  ansible.builtin.include_role:
+    name: get_sybers.lxc.lxc_onepassword_item
+  vars:
+    lxc_onepassword_item_host: "{{ onepassword_host }}"
+    lxc_onepassword_item_token: "{{ onepassword_token }}"
+    lxc_onepassword_item_vault_id: "{{ onepassword_vault_id }}"
+    lxc_onepassword_item_validate_certs: "{{ onepassword_validate_certs | default(true) }}"
+    lxc_onepassword_item_title: "{{ lxc_gitlab_mirror_reader_item }}"
+    lxc_onepassword_item_fields:
+      - label: credential
+        field_type: concealed
+        value: "{{ lxc_gitlab_mirror_reader_token }}"
+      - label: url
+        field_type: string
+        value: "{{ lxc_gitlab_mirror_external_url }}"
+      - label: expires
+        field_type: string
+        value: "{{ lxc_gitlab_mirror_reader_expires }}"
+  when:
+    - lxc_gitlab_mirror_reader_item | length > 0
+    - (__lxc_gitlab_mirror_reader_held.field | default({}, true)).value | default('') != lxc_gitlab_mirror_reader_token
+- name: "reader_keep | Put the certificate where its holder finds it"
+  ansible.builtin.copy:
+    content: "{{ lxc_gitlab_mirror_reader_certificate }}"
+    dest: "{{ lxc_gitlab_mirror_reader_certificate_file }}"
+    mode: "0644"
+  when: lxc_gitlab_mirror_reader_certificate | length > 0
+- name: "reader_keep | Say where both are, without the token"
+  ansible.builtin.debug:
+    msg: >-
+      The token '{{ lxc_gitlab_mirror_reader_name }}' reads {{ lxc_gitlab_mirror_external_url }} until {{ lxc_gitlab_mirror_reader_expires }}. It is in
+      {{ "the 1Password item '" ~ lxc_gitlab_mirror_reader_item ~ "', field credential" if lxc_gitlab_mirror_reader_item | length > 0
+         else lxc_gitlab_mirror_config_dir ~ '/reader-token inside the container' }}.
+      {{ 'The certificate to verify GitLab with is in ' ~ lxc_gitlab_mirror_reader_certificate_file ~ '.'
+         if lxc_gitlab_mirror_reader_certificate | length > 0 else "GitLab's certificate is one Debian trusts." }}

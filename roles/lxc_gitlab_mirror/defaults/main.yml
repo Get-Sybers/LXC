@@ -204,6 +204,19 @@ lxc_gitlab_mirror_bot_username: mirror-bot
 # when the current one has fewer than lxc_gitlab_mirror_bot_token_renew_days.
 lxc_gitlab_mirror_bot_token_days: 364
 lxc_gitlab_mirror_bot_token_renew_days: 30
+# --- A token that only reads, for a program that searches the mirror
+# playbooks/issue-gitlab-mirror-reader.yml issues it: an access token of the group
+# above that reads every project in it and writes to none. The deploy play issues
+# none. Its name is what GitLab lists it by; the days are as for the bot's.
+lxc_gitlab_mirror_reader_name: mirror-reader
+lxc_gitlab_mirror_reader_token_days: 364
+lxc_gitlab_mirror_reader_token_renew_days: 30
+# The 1Password item (its title) the play puts the token in. Empty: it stays in
+# the container only, in the root-only file reader-token of the config directory.
+lxc_gitlab_mirror_reader_item: ""
+# Where the play puts the certificate GitLab is verified with, for whoever holds
+# the token: in the gitignored inventory/secrets/ of this checkout.
+lxc_gitlab_mirror_reader_certificate_file: "{{ inventory_dir | default('') }}/secrets/gitlab-mirror.crt"
 
 # --- The sync service (W1-W4, ST1-ST6, R1-R5) -------------------------------------
 # When the weekly run starts (systemd OnCalendar), in the container's time, which is

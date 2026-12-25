@@ -1,0 +1,11 @@
+---
+# lxc_gitlab_mirror `reader` and `reader_keep`: a token that only reads the mirror. gitlab_stand_in.py answers, over
+# TLS, the three calls GitLab's REST API gets from them and writes down each one. Converge issues the token,
+# idempotence proves that a second run asks for none, and verify reads what was asked for, then takes the bot's token
+# away, revokes the reader's and lets it run out. That GitLab itself answers this way is proven against a real one.
+provisioner:
+  inventory:
+    group_vars:
+      all:
+        lxc_gitlab_mirror_external_url: https://127.0.0.1:8443
+        lxc_gitlab_mirror_reader_certificate_file: /root/gitlab-mirror.crt

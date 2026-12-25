@@ -1,0 +1,107 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read what GitLab was asked for in two runs
+      ansible.builtin.slurp:
+        src: /root/asked.jsonl
+      register: __gitlab_reader_asked
+    - name: One token, which only reads
+      ansible.builtin.assert:
+        that:
+          - __asked | length == 1
+          - (__asked | first | from_json).scopes == ['read_api']
+          - (__asked | first | from_json).access_level == 20
+          - (__asked | first | from_json).name == 'mirror-reader'
+        fail_msg: "{{ __asked }}"
+        quiet: true
+      vars:
+        __asked: "{{ (__gitlab_reader_asked.content | b64decode).splitlines() }}"
+    - name: Stat the token and both copies of the certificate
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: __gitlab_reader_files
+      loop:
+        - /etc/gitlab-mirror/reader-token
+        - /etc/gitlab-mirror/gitlab-ca.pem
+        - /root/gitlab-mirror.crt
+    - name: Only root reads the token, and its holder gets GitLab's certificate
+      ansible.builtin.assert:
+        that:
+          - __gitlab_reader_files.results[0].stat.mode == '0600'
+          - __gitlab_reader_files.results[0].stat.pw_name == 'root'
+          - __gitlab_reader_files.results[1].stat.checksum == __gitlab_reader_files.results[2].stat.checksum
+        quiet: true
+    - name: Revoke the token
+      ansible.builtin.uri:
+        url: "{{ lxc_gitlab_mirror_external_url }}/api/v4/personal_access_tokens/self"
+        method: DELETE
+        headers:
+          PRIVATE-TOKEN: stand-in-reader-1
+        ca_path: /etc/gitlab-mirror/gitlab-ca.pem
+        status_code: 204
+    - name: Run again after the revocation
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: reader
+    - name: A new token took its place
+      ansible.builtin.assert:
+        that: __lxc_gitlab_mirror_reader_token == 'stand-in-reader-2'
+        quiet: true
+    - name: Run again when the token is about to expire
+      ansible.builtin.include_role:
+        name: get_sybers.lxc.lxc_gitlab_mirror
+        tasks_from: reader
+      vars:
+        lxc_gitlab_mirror_reader_token_renew_days: 365
+    - name: The next token was issued
+      ansible.builtin.assert:
+        that: __lxc_gitlab_mirror_reader_token == 'stand-in-reader-3'
+        quiet: true
+    - name: An item without access to 1Password must stop at the labelled assertion
+      block:
+        - name: Name an item and pass no access
+          ansible.builtin.include_role:
+            name: get_sybers.lxc.lxc_gitlab_mirror
+            tasks_from: reader_keep
+          vars:
+            lxc_gitlab_mirror_reader_item: molecule
+            lxc_gitlab_mirror_reader_token: "{{ __lxc_gitlab_mirror_reader_token }}"
+            lxc_gitlab_mirror_reader_expires: "{{ __lxc_gitlab_mirror_reader_expires }}"
+            lxc_gitlab_mirror_reader_certificate: ""
+      rescue:
+        - name: The message says what to pass
+          ansible.builtin.assert:
+            that: "'inventory/secrets/onepassword.yml' in (ansible_failed_result.msg | default(''))"
+            fail_msg: "failed, but not at the assertion on the access: {{ ansible_failed_result | default({}) }}"
+            quiet: true
+        - name: Record the refusal
+          ansible.builtin.set_fact:
+            __gitlab_reader_no_access: true
+    - name: Take the bot's token away
+      ansible.builtin.file:
+        path: /etc/gitlab-mirror/gitlab-token
+        state: absent
+    - name: A container without the mirror's bot must stop at the labelled assertion
+      block:
+        - name: Ask for a token
+          ansible.builtin.include_role:
+            name: get_sybers.lxc.lxc_gitlab_mirror
+            tasks_from: reader
+      rescue:
+        - name: The message says to deploy the mirror first
+          ansible.builtin.assert:
+            that: "'Run playbooks/deploy-gitlab-mirror.yml first' in (ansible_failed_result.msg | default(''))"
+            fail_msg: "failed, but not at the assertion on the bot: {{ ansible_failed_result | default({}) }}"
+            quiet: true
+        - name: Record the refusal
+          ansible.builtin.set_fact:
+            __gitlab_reader_no_bot: true
+    - name: Both refusals happened
+      ansible.builtin.assert:
+        that:
+          - __gitlab_reader_no_access | default(false)
+          - __gitlab_reader_no_bot | default(false)
+        quiet: true
