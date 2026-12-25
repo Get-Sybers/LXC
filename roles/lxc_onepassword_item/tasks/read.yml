@@ -12,6 +12,10 @@
     item: "{{ lxc_onepassword_item_title }}"
     field: "{{ lxc_onepassword_item_field }}"
   register: __lxc_onepassword_item_read
+  # The server may not list an item yet that was written a moment ago.
+  until: __lxc_onepassword_item_read.field.value | default('', true) | length > 0
+  retries: 6
+  delay: 5
   failed_when: false
   no_log: true
 - name: "read | The item holds a value there"
@@ -19,8 +23,9 @@
     that: __lxc_onepassword_item_read.field.value | default('', true) | length > 0
     fail_msg: >-
       The vault has no item '{{ lxc_onepassword_item_title }}' with a value in the
-      field '{{ lxc_onepassword_item_field }}'. Check the item's title, its field's
-      label, and that this Connect token may read its vault.
+      field '{{ lxc_onepassword_item_field }}', half a minute after the first look.
+      Check the item's title, its field's label, and that this Connect token may read
+      its vault.
     quiet: true
 - name: "read | Leave the value to the caller, in memory (secret)"
   ansible.builtin.set_fact:
