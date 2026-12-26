@@ -9,6 +9,8 @@
 # this repository's play, scans the result, publishes that very digest and tags
 # the commit <name>/v<version>.
 name: Release a template
+# The name under which GitHub asks for the approval.
+run-name: ${{ inputs.template && format('Release {0}', inputs.template) || 'Check of the release workflow' }}
 on:
   workflow_dispatch:
     inputs:
