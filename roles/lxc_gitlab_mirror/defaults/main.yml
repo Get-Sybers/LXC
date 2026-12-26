@@ -32,9 +32,10 @@ lxc_gitlab_mirror_rootfs_gb: 64
 # on a live mirror of about 19,000 repositories: GitLab holds 3.5 GiB before it
 # fetches anything and uses half a core on average, fetching included. 4096 MB
 # is too little: under load the kernel killed the fetch service every few
-# minutes and the run ended. 6144 MB leaves room to fetch; where memory is not
-# short, 8192 or more keeps the peaks of the largest repositories clear of the
-# limit (doc/howto/deploy-gitlab-mirror.md, "How big to make it").
+# minutes and the run ended. 6144 MB carries two repositories at once, one of
+# 23 GB among them, but not one of 67 GB: leave such a one out (exclude or
+# max_repo_gb, further down), or set 8192 or more where memory is not short
+# (doc/howto/deploy-gitlab-mirror.md, "How big to make it").
 lxc_gitlab_mirror_cores: 2
 lxc_gitlab_mirror_memory_mb: 6144
 # Full Proxmox net0 string. A fixed address suits a service others clone from:

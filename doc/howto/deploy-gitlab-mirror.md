@@ -100,6 +100,8 @@ use as Proxmox graphs it. That leaves out file cache and the database's shared m
 | Measured | Memory use |
 | --- | --- |
 | GitLab up with the defaults, nothing fetching | 3.3 GiB |
+| The same, a repository of 23 GB coming in beside many small ones, for almost an hour | 4.1 GiB, never over 4.5 |
+| The same, one of 67 GB coming in beside small ones, after an hour and still growing | 5.6 GiB |
 | The same with two Puma workers and without the memory lines | 4.0 GiB |
 | Fetching with room to spare (eight cores, 16 GB, two Puma workers), on average | 5.6 GiB |
 | Fetching: nine minutes in ten stayed under | 6.2 to 6.5 GiB |
@@ -109,9 +111,13 @@ use as Proxmox graphs it. That leaves out file cache and the database's shared m
 - **4096 MB is too little.** GitLab was at the limit within ten minutes of fetching. The kernel then killed the fetch service ten times in
   23 minutes, and the run ended because the service had not answered for 15 minutes. Nothing was lost: a fetch that is cut off is asked again.
 - **Two cores are enough.** The mirror used half a core on average, fetching included. More cores shorten the bursts.
-- **6144 MB leaves room to fetch, not for every peak.** By these figures the largest repositories can still reach the limit. Where memory is
-  not short, set `lxc_gitlab_mirror_memory_mb` to 8192 or more. The limit is a ceiling, not a reservation: what the mirror does not use
-  stays with the node.
+- **6144 MB carries two repositories at once, but not of every size.** One of 23 GB came in beside many small ones without trouble. While one of
+  67 GB came in, memory grew steadily, by about 1 GiB in an hour, until the kernel killed the fetch service and the run ended.
+- **One that large stays out, or needs more memory.** Name it in `lxc_gitlab_mirror_exclude`, or set `lxc_gitlab_mirror_max_repo_gb`, which skips
+  and reports every repository above it. Where memory is not short, set `lxc_gitlab_mirror_memory_mb` to 8192 or more; how much one of 67 GB
+  needs to the end is not measured. The limit is a ceiling, not a reservation: what the mirror does not use stays with the node.
+- **Fetching one at a time (`lxc_gitlab_mirror_concurrency`) is no way around it.** Repositories come in by tier and size, so one that does not get
+  through would then hold up everything behind it.
 - **A changed size is applied to the running container** by the next run of the deploy play, without a restart. A changed GitLab setting
   (`lxc_gitlab_mirror_puma_workers`, `lxc_gitlab_mirror_gitlab_rb_extra`) also reconfigures GitLab, which restarts the services it touches.
 
