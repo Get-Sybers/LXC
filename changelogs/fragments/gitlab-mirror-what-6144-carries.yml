@@ -1,0 +1,8 @@
+---
+fixed:
+  - >-
+    lxc_gitlab_mirror - the guide says what the default 6144 MB carries, measured on a
+    live mirror: two repositories at once, one of 23 GB among them, but not one of
+    67 GB. That one took the fetch service to the limit within an hour, and the run
+    ended. Such a repository stays out (``lxc_gitlab_mirror_exclude`` or
+    ``lxc_gitlab_mirror_max_repo_gb``) or needs more memory. No default changes.

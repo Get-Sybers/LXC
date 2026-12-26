@@ -84,7 +84,7 @@ argument_specs:
         required: false
         default: 6144
         description: >-
-          Memory limit in MB. 4096 is too little to fetch in; 8192 or more keeps the largest repositories clear of the limit.
+          Memory limit in MB. 4096 is too little to fetch in; 6144 carries two repositories at once, but not one of 67 GB.
       lxc_gitlab_mirror_net0:
         type: "str"
         required: false
