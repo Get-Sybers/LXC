@@ -1,4 +1,8 @@
 # gitleaks fingerprint allowlist (docs/04). One `commit:path:rule:line`
 # fingerprint per line, each with a comment stating why it is a false positive.
-# Empty for now — real secrets are gitignored (inventory/secrets/) and never
-# committed; push protection and the gitleaks hook/CI keep it that way.
+# Real secrets are gitignored (inventory/secrets/) and never committed; push
+# protection and the gitleaks hook/CI keep it that way.
+
+# The fingerprint of Elastic's public package signing key, as Elastic publishes
+# it. The role that checked it is gone, and the history keeps the line.
+d3cd838501de9f0e9e13c0ee74a5f5fad19ce306:roles/lxc_elastic_repo/defaults/main.yml:generic-api-key:10

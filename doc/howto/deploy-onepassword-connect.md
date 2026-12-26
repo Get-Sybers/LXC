@@ -45,7 +45,7 @@ This gives you three things:
   records its storages, bridges, LAN and guest ids in `inventory/group_vars/all/default.yml`, and lists what is left), then the CT id in
   `inventory/group_vars/all/onepassword.yml`. The repository carries only the template, `inventory/example/`; your copies are untracked.
 
-- The template is pulled from `ghcr.io/get-sybers/lxc/op-connect` by the play (Proxmox's OCI support). The package must be **public**, or the node logged in to GHCR (`skopeo login ghcr.io`). To pin an exact image instead of the moving `:v<version>` tag, set `lxc_onepassword_connect_template_image` to `…@sha256:<digest>` in your inventory. Verify the release first if you want to: [build-a-template.md §5](build-a-template.md#5-verifying-a-release-by-hand).
+- The template is pulled from `ghcr.io/get-sybers/lxc/op-connect` by the play (Proxmox's OCI support). The package must be **public**, or the node logged in to GHCR (`skopeo login ghcr.io`). To pin an exact image instead of the moving `:v<version>` tag, set `lxc_onepassword_connect_template_image` to `…@sha256:<digest>` in your inventory. Verify the release first if you want to: [build-a-template.md §5](build-a-template.md#5-verifying-a-published-image-by-hand).
 - The node can reach `ghcr.io` to pull the image once (or place the template in its `local` cache, `/var/lib/vz/template/cache/`, yourself).
 - An admin PVE API credential in the environment (`PROXMOX_TOKEN_ID` + `PROXMOX_TOKEN_SECRET`, or `PROXMOX_PASSWORD`).
 - The collection installed where the play runs: `ansible-galaxy collection install -r requirements.yml` (the play runs **on the node**, as

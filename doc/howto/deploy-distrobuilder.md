@@ -25,7 +25,7 @@ and from then on every image is one run of the build play.
   `inventory/group_vars/all/lxc.yml` and `inventory/group_vars/all/distrobuilder.yml` (node names, rootfs storage, the CT id). The
   repository carries only the template, `inventory/example/`; your copies are untracked.
 - The template is pulled from `ghcr.io/get-sybers/lxc/distrobuilder` by the play (Proxmox's OCI support). The package must be **public**, or the node logged in to GHCR (`skopeo login ghcr.io`). To pin an exact image instead of the moving `:v<version>` tag, set `lxc_distrobuilder_template_image` to `…@sha256:<digest>` in your inventory. Verify the release first if you want to:
-  [build-a-template.md §5](build-a-template.md#5-verifying-a-release-by-hand).
+  [build-a-template.md §5](build-a-template.md#5-verifying-a-published-image-by-hand).
 - The node can reach `ghcr.io` to pull the image once (or place the template in its `local` cache, `/var/lib/vz/template/cache/`, yourself); the CT
   can reach the distribution archives the definitions name (`deb.debian.org`, a keyserver) when it builds.
 - Room on the rootfs storage: the CT's rootfs is `32` GB by default, because a build unpacks a whole distribution into the cache and
