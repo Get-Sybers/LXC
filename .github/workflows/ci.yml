@@ -45,7 +45,7 @@ env:
   # The toolchain pins the collection gate, every molecule lane and every
   # template build share (docs/04 §9); the hook versions live in
   # .pre-commit-config.yaml.
-  ANSIBLE_CORE_PIN: "2.21.5"
+  ANSIBLE_CORE_PIN: "2.22.1"
   ANSIBLE_LINT_PIN: "26.9.0"
   PREK_PIN: "0.5.5"
   # How many molecule lanes a change fans out over at most.
@@ -53,7 +53,7 @@ env:
 jobs:
   # release.yml calls BalrogsGate: its pin has to be the latest release.
   balrogsgate:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-latest-release.yml@v0.7.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-latest-release.yml@v0.8.0
     permissions:
       contents: read
   lint:
