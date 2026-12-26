@@ -131,6 +131,7 @@ GATE = (
     (".github/workflows/release.yml", "release"),
     (".github/workflows/version-gate.yml", "lxc-template-pin"),
     (".github/workflows/update.yml", "update"),
+    (".github/workflows/scorecard.yml", "scorecard"),
     ("scripts/upgrade_pins.py", "update"),
 )
 # Nothing runs these: what they say takes effect in git, on GitHub or, for the
@@ -439,6 +440,7 @@ def self_test() -> int:
         (".github/workflows/release.yml", BY_GATE, [], []),
         (".github/workflows/version-gate.yml", BY_GATE, [], []),
         (".github/workflows/update.yml", BY_GATE, [], []),
+        (".github/workflows/scorecard.yml", BY_GATE, [], []),
         ("scripts/upgrade_pins.py", BY_GATE, [], []),
         ("LICENSE", NO_RUN, [], []),
         ("inventory/secrets/.gitignore", NO_RUN, [], []),

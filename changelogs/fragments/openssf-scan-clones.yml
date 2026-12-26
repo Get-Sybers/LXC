@@ -1,0 +1,5 @@
+---
+fixed:
+  - >-
+    The OpenSSF scan reads a clone of the repository. It read GitHub's archive, which leaves out ``.github/``, so it
+    reported nothing about any workflow and did not say so. A pull request that changes the scan tries it.
