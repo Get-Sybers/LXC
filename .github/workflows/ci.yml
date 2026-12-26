@@ -1,38 +1,43 @@
 ---
 # CI for the get_sybers.lxc collection (the cluster collection's docs/03, docs/04).
 #
-# Self-contained rather than calling the org's reusable workflows, mirroring
-# get-sybers/proxmaxxing so the two collections' gates stay identical; every action
-# is hash-pinned (pinact bumps them), and the runner's own python3 is used
-# wherever no action is needed.
+# `lint`, `docs` and `verdict` are BalrogsGate's, the same in every repository. The
+# rest is this collection's own: no central gate knows its Molecule lanes, its
+# templates or the premise. Every action is hash-pinned (pinact bumps them).
 #
-# Shape. `lint` (prek over every file, the must-have files, the hardened-LXC
-# boundary check) and `plan` run on every event. `plan` reads the change and
-# decides what it needs (scripts/molecule_lanes.py): a docs-only change skips
-# the heavy gates, a role change runs only the molecule scenarios that drive
-# that role, a change to what decides a template's image builds that template,
-# a change to anything they all share runs them all, and push, schedule and
-# dispatch always run everything. `ansible` is the collection gate
-# (ansible-lint, pins, sanity, changelog, build); `molecule` fans the selected
-# scenarios out over parallel lanes; `bake` builds the selected templates the
-# way a release does (release.yml) and publishes nothing.
+# Shape. `lint`, `docs`, `boundary` (the hardened-LXC check) and `plan` run on
+# every event, and the rest once lint and docs have passed. `plan` reads the
+# change and decides what it needs (scripts/molecule_lanes.py): a docs-only change
+# skips the heavy gates, a role change runs only the Molecule scenarios that drive
+# that role, a change to what decides a template's image builds that template, a
+# change to anything they all share runs them all, and push, schedule and dispatch
+# always run everything. `ansible` is the collection gate (ansible-lint, pins,
+# sanity, changelog, build); `molecule` fans the selected scenarios out over
+# parallel lanes; `bake` builds the selected templates the way a release does
+# (release.yml) and publishes nothing.
 #
-# A job that does not run is shown as skipped, and a skipped job proves
-# nothing. So two jobs say what the others mean. `all_green`, the check a
-# merge requires, holds every job to what the plan asked of it: one the plan
-# asked for has to have succeeded, and only one it did not ask for may be
-# skipped. `every changed file is tested` names each changed file that no CI
-# job runs at all, such as a play that needs a Proxmox node, and fails when
-# there is one. It does not block the merge, because CI has no means to run
-# those files: it keeps a pull request from looking tested where it is not.
+# A job that does not run is shown as skipped, and a skipped job proves nothing. So
+# `verdict` holds every job to what the plan asked of it, and `all_green`, the
+# check a merge requires, passes on its result. `every changed file is tested`
+# names each changed file that no CI job runs at all, such as a play that needs a
+# Proxmox node, and fails when there is one. It does not block the merge, because CI
+# has no means to run those files: it keeps a pull request from looking tested
+# where it is not.
 name: CI
 on:
   pull_request:
     branches:
       - main
+    # `edited`: the title of a pull request is checked too.
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
   push:
     branches:
       - main
+  merge_group:
   workflow_dispatch:
   schedule:
     - cron: "40 15 * * *"
@@ -46,58 +51,42 @@ env:
   # template build share (docs/04 §9); the hook versions live in
   # .pre-commit-config.yaml.
   ANSIBLE_CORE_PIN: "2.22.1"
-  ANSIBLE_LINT_PIN: "26.9.0"
-  PREK_PIN: "0.5.5"
+  ANSIBLE_LINT_PIN: "26.11.1"
+  # ansible-core imports DSA from cryptography, which warns about it on every command,
+  # and no release leaves it out yet (ansible/ansible issue 88014, whose maintainers name
+  # this filter). It hides that one message and no other.
+  PYTHONWARNINGS: "ignore:DSA is deprecated:UserWarning"
   # How many molecule lanes a change fans out over at most.
   MOLECULE_LANES: "4"
 jobs:
-  # release.yml calls BalrogsGate: its pin has to be the latest release.
-  balrogsgate:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-latest-release.yml@v0.8.0
+  lint:
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-lint.yml@v0.8.0
     permissions:
       contents: read
-  lint:
+    with:
+      must-have: >-
+        galaxy.yml requirements.yml meta/runtime.yml .ansible-lint tox.ini tox-ansible.ini
+        requirements.txt test-requirements.txt changelogs/config.yaml scripts/check_pins.py
+        scripts/check_lxc_boundary.py Makefile doc/index.md doc/reference/hardened-lxc-premise.md
+        CONTRIBUTING.md CODE_OF_CONDUCT.md MAINTAINERS AUTHORS
+      # ansible-lint runs once, in `ansible`, where the pinned collections are installed for it.
+      skip-hooks: no-commit-to-branch,markdownlint-cli2,ansible-lint
+  docs:
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-docs.yml@v0.8.0
+    permissions:
+      contents: read
+  boundary:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Must-have files (docs/04)
-        run: |
-          missing=0
-          for f in galaxy.yml requirements.yml meta/runtime.yml .ansible-lint .yamllint \
-                   tox.ini tox-ansible.ini requirements.txt test-requirements.txt \
-                   changelogs/config.yaml scripts/check_pins.py scripts/check_lxc_boundary.py \
-                   Makefile LICENSE README.md CHANGELOG.md SECURITY.md \
-                   doc/index.md doc/reference/hardened-lxc-premise.md CONTRIBUTING.md CODE_OF_CONDUCT.md \
-                   MAINTAINERS AUTHORS; do
-            if [ ! -e "$f" ]; then echo "::error::missing must-have file: $f"; missing=1; fi
-          done
-          grep -q '^## \[Unreleased\]' CHANGELOG.md || { echo "::error::CHANGELOG.md has no [Unreleased] section"; missing=1; }
-          exit "$missing"
       - name: Hardened-LXC boundary (the premise's detector)
         run: python3 scripts/check_lxc_boundary.py
-      - name: Cache prek's hook environments
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/prek
-          key: prek-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
-          restore-keys: |
-            prek-${{ runner.os }}-
-      - name: Install prek
-        run: |
-          python3 -m pip install --user "prek==$PREK_PIN"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: prek (all hooks, all files)
-        # no-commit-to-branch guards developers against committing to main locally;
-        # on the push-to-main run HEAD *is* main. ansible-lint runs once, in the
-        # `ansible` job, where the pinned collections are installed for it.
-        env:
-          SKIP: no-commit-to-branch,ansible-lint
-        run: prek run --all-files --show-diff-on-failure
   plan:
     runs-on: ubuntu-24.04
     permissions:
@@ -128,7 +117,7 @@ jobs:
           python3 scripts/molecule_lanes.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --lanes "$MOLECULE_LANES" | tee -a "$GITHUB_OUTPUT"
   ansible:
-    needs: plan
+    needs: [lint, docs, plan]
     # Runs unless the plan said in so many words that the change is documentation only.
     if: needs.plan.outputs.heavy != 'false'
     runs-on: ubuntu-24.04
@@ -187,7 +176,7 @@ jobs:
       - name: Build artifact
         run: ansible-galaxy collection build --force --output-path dist/
   molecule:
-    needs: plan
+    needs: [lint, docs, plan]
     # Runs unless the plan said in so many words that no scenario is needed.
     # No name of its own: GitHub shows the name of a skipped matrix job as it
     # is written, expression and all. Each lane is one string of scenario
@@ -236,7 +225,7 @@ jobs:
             echo "::endgroup::"
           done
   bake:
-    needs: plan
+    needs: [lint, docs, plan]
     # Runs unless the plan said in so many words that no template is affected.
     # The steps are those of a release (release.yml calls BalrogsGate's), up to
     # the sealed artifact: the same toolchain, the same play, the same
@@ -271,7 +260,7 @@ jobs:
         env:
           TEMPLATE: ${{ matrix.template }}
         run: |
-          sudo env "ANSIBLE_COLLECTIONS_PATH=$PWD/build/collections" \
+          sudo env "ANSIBLE_COLLECTIONS_PATH=$PWD/build/collections" "PYTHONWARNINGS=$PYTHONWARNINGS" \
             build/venv/bin/ansible-playbook playbooks/bake-template.yml \
             -e "lxc_template_dir=$PWD/templates/$TEMPLATE" -e "lxc_template_workdir=$PWD/build/$TEMPLATE" \
             -e "lxc_template_depcache_dir=$PWD/build/$TEMPLATE/depcache"
@@ -296,54 +285,29 @@ jobs:
         run: |
           python3 scripts/molecule_lanes.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --report --summary "$GITHUB_STEP_SUMMARY"
+  verdict:
+    if: ${{ always() }}
+    needs: [lint, docs, boundary, plan, ansible, molecule, bake]
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-all-green.yml@v0.8.0
+    permissions:
+      contents: none
+    with:
+      results: ${{ toJSON(needs) }}
+      # Only a plan that said so in so many words lets a job off.
+      not-needed: >-
+        ${{ needs.plan.outputs.heavy == 'false' && 'ansible' || '' }}
+        ${{ needs.plan.outputs.lanes == '[]' && 'molecule' || '' }}
+        ${{ needs.plan.outputs.bake == '[]' && 'bake' || '' }}
   all_green:
     name: all_green
     if: ${{ always() }}
-    needs:
-      - balrogsgate
-      - lint
-      - plan
-      - ansible
-      - molecule
-      - bake
+    needs: verdict
     runs-on: ubuntu-24.04
     permissions:
-      contents: none # it reads the other jobs' results and nothing else
+      contents: none
     timeout-minutes: 2
-    # One step for each job, so a red all_green names the job it is red for.
-    # A job the plan asked for has to have succeeded. `skipped` is accepted
-    # only where the plan said in so many words that the job is not needed, so
-    # a plan that said nothing at all asks for everything.
     steps:
-      - name: balrogsgate succeeded
+      - name: The verdict passed
         env:
-          RESULT: ${{ needs.balrogsgate.result }}
-        run: test "$RESULT" = success
-      - name: lint succeeded
-        if: ${{ always() }}
-        env:
-          RESULT: ${{ needs.lint.result }}
-        run: test "$RESULT" = success
-      - name: plan succeeded
-        if: ${{ always() }}
-        env:
-          RESULT: ${{ needs.plan.result }}
-        run: test "$RESULT" = success
-      - name: ansible succeeded, or the change is documentation only
-        if: ${{ always() }}
-        env:
-          RESULT: ${{ needs.ansible.result }}
-          EXPECTED: ${{ needs.plan.outputs.heavy != 'false' && 'success' || 'skipped' }}
-        run: test "$RESULT" = "$EXPECTED"
-      - name: molecule succeeded in every lane, or no scenario is affected
-        if: ${{ always() }}
-        env:
-          RESULT: ${{ needs.molecule.result }}
-          EXPECTED: ${{ needs.plan.outputs.lanes != '[]' && 'success' || 'skipped' }}
-        run: test "$RESULT" = "$EXPECTED"
-      - name: bake succeeded for every template, or no template is affected
-        if: ${{ always() }}
-        env:
-          RESULT: ${{ needs.bake.result }}
-          EXPECTED: ${{ needs.plan.outputs.bake != '[]' && 'success' || 'skipped' }}
-        run: test "$RESULT" = "$EXPECTED"
+          VERDICT: ${{ needs.verdict.result }}
+        run: test "$VERDICT" = success

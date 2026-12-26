@@ -1,0 +1,10 @@
+# Each input of a role, and each setting of a site, is explained where it is set.
+inventory/example/group_vars/all/gitlab_mirror.yml
+inventory/example/group_vars/all/lxc.yml
+roles/lxc_distrobuilder/defaults/main.yml
+roles/lxc_gitlab_mirror/defaults/main.yml
+roles/lxc_guest/defaults/main.yml
+roles/lxc_guest/vars/main.yml
+roles/lxc_onepassword_connect/defaults/main.yml
+roles/lxc_semaphore/defaults/main.yml
+roles/lxc_velociraptor/defaults/main.yml

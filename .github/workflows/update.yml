@@ -1,34 +1,13 @@
 ---
-# Weekly: raise the pre-commit hook revisions (prek update ->
-# .pre-commit-config.yaml) and the collection pins (scripts/upgrade_pins.py ->
-# requirements.yml), then open one pull request with the raise, or refresh the
-# one that is open. A hook release is taken once it is seven days old, as the
-# other updaters of this repository take theirs.
+# Weekly: raise the pre-commit hook revisions and the collection pins
+# (scripts/upgrade_pins.py -> requirements.yml), then open one pull request with
+# the raise, or refresh the one that is open. A hook release is taken once it is
+# seven days old, as the other updaters of this repository take theirs.
 #
-# The pull request is opened with a personal access token of the repository's
-# owner, the secret UPDATE_PINS_TOKEN, not with the workflow's own token: a
-# pull request opened with that one starts no CI run, so it could never pass
-# the checks `main` requires. A GitHub App would do the same and leave the
-# owner's name out of it; its key is the one thing that has to be at hand.
-#
-# The token is kept away from everything that could take it:
-#
-#   - It is a secret of the environment `update-pins`, which only the default
-#     branch may use. A workflow on any other branch is refused the
-#     environment, and with it the token.
-#   - Two jobs. `find` installs the tools and runs them, and is never given the
-#     token. `open` is given the token and runs nothing but the runner's own
-#     gh and jq: it has no checkout, and what `find` hands it are the two files
-#     as text, which it passes on to GitHub unread.
-#
-# The commit is made with createCommitOnBranch, which GitHub signs. That needs
-# a branch to commit onto, so a scratch branch is started on the default
-# branch, the raise is committed there, and the pull request's branch,
-# automation/update-pins, is then moved to that commit in one step: an open
-# pull request is refreshed and never emptied.
-#
-# A pull request that changes this workflow or scripts/upgrade_pins.py runs
-# `find` as the pull request has it, and `open` not at all.
+# The pull request is opened with a personal access token of the repository's owner,
+# a secret of the environment `update-pins`, which only the default branch may use.
+# BalrogsGate's workflow keeps it from everything that could take it. A pull request
+# that changes this file or the script runs the updaters and opens nothing.
 name: Update pins
 on:
   schedule:
@@ -41,142 +20,19 @@ on:
       - .github/workflows/update.yml
       - scripts/upgrade_pins.py
 permissions:
-  contents: none # nothing by default: each job names what it needs
-# One run at a time: two would both rebuild the same branch.
-concurrency:
-  group: update-pins
-  cancel-in-progress: false
+  contents: none
 jobs:
-  find:
-    name: update
-    runs-on: ubuntu-24.04
+  update:
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-update.yml@v0.8.0
     permissions:
       contents: read
-    outputs:
-      raise: ${{ steps.pins.outputs.raise }}
-      hooks: ${{ steps.pins.outputs.hooks }}
-      pins: ${{ steps.pins.outputs.pins }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Python 3.13
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install tooling
-        run: |
-          python3 -m pip install --user prek==0.5.5 pyyaml==6.0.3 packaging==26.3
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: The pin script's own cases hold
-        run: python3 scripts/upgrade_pins.py --self-test
-      - name: Update pre-commit hook revisions
-        run: prek update --cooldown-days 7
-      - name: Raise the requirements.yml pins
-        run: python3 scripts/upgrade_pins.py
-      - name: Say which pins can be raised
-        id: pins
-        # The two files leave this job as base64 text, which is the form
-        # createCommitOnBranch takes a file in: `open` never has to read them.
-        run: |
-          if git diff --quiet -- .pre-commit-config.yaml requirements.yml; then
-            echo "raise=false" >> "$GITHUB_OUTPUT"
-            echo "Every pin is current." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          {
-            echo "raise=true"
-            echo "hooks=$(base64 --wrap=0 .pre-commit-config.yaml)"
-            echo "pins=$(base64 --wrap=0 requirements.yml)"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo '```diff'
-            git diff -- .pre-commit-config.yaml requirements.yml
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-  open:
-    name: open the pull request
-    needs: find
-    if: github.event_name != 'pull_request' && needs.find.outputs.raise == 'true'
-    runs-on: ubuntu-24.04
-    environment: update-pins
-    permissions:
-      contents: none # it works with the owner's token and has none of its own
-    env:
-      GH_TOKEN: ${{ secrets.UPDATE_PINS_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      BASE: ${{ github.event.repository.default_branch }}
-      BRANCH: automation/update-pins
-      TITLE: "build(deps): raise pinned linters and collection versions"
-    steps:
-      - name: The token is there and GitHub takes it
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::The environment update-pins holds no secret UPDATE_PINS_TOKEN, so the raise cannot be opened as a pull request."
-            exit 1
-          fi
-          if ! gh api --include user > "$RUNNER_TEMP/whoami" 2>/dev/null; then
-            echo "::error::GitHub refuses the token in UPDATE_PINS_TOKEN: it has run out or was revoked. Make a new one and store it."
-            exit 1
-          fi
-          expires="$(grep -i '^github-authentication-token-expiration:' "$RUNNER_TEMP/whoami" | cut -d' ' -f2- | tr -d '\r' || true)"
-          rm -f "$RUNNER_TEMP/whoami"
-          if [ -z "$expires" ]; then
-            echo "The token has no end date." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          left=$(( ($(date -u -d "$expires" +%s) - $(date -u +%s)) / 86400 ))
-          echo "The token is good for $left more days, until $expires." | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$left" -lt 30 ]; then
-            echo "::warning::UPDATE_PINS_TOKEN runs out in $left days. Make a new token and store it before then, or this workflow starts failing."
-          fi
-      - name: Commit the raise to its branch
-        env:
-          HOOKS: ${{ needs.find.outputs.hooks }}
-          PINS: ${{ needs.find.outputs.pins }}
-        run: |
-          base="$(gh api "repos/$GH_REPO/git/ref/heads/$BASE" --jq .object.sha)"
-          gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH-next" >/dev/null 2>&1 || true
-          gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH-next" -f "sha=$base" >/dev/null
-          commit="$(jq --null-input --arg repo "$GH_REPO" --arg branch "$BRANCH-next" --arg base "$base" --arg title "$TITLE" \
-            --arg hooks "$HOOKS" --arg pins "$PINS" '{
-              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
-              variables: {input: {
-                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
-                expectedHeadOid: $base,
-                message: {headline: $title},
-                fileChanges: {additions: [
-                  {path: ".pre-commit-config.yaml", contents: $hooks},
-                  {path: "requirements.yml", contents: $pins}
-                ]}
-              }}
-            }' | gh api graphql --input - --jq .data.createCommitOnBranch.commit.oid)"
-          # Every commit on this repository is a signed one: the pull request's
-          # branch is moved only to a commit GitHub has signed.
-          signed="$(gh api "repos/$GH_REPO/git/commits/$commit" --jq .verification.verified)"
-          echo "commit ${commit:0:7} on ${base:0:7}, signed by GitHub: $signed" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$signed" = true
-          if gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
-            gh api --method PATCH "repos/$GH_REPO/git/refs/heads/$BRANCH" -f "sha=$commit" -F force=true >/dev/null
-          else
-            gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$BRANCH" -f "sha=$commit" >/dev/null
-          fi
-          gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH-next" >/dev/null
-      - name: Open or refresh the pull request
-        run: |
-          cat > "$RUNNER_TEMP/body.md" <<'BODY'
-          The weekly raise of pinned versions, made by the `Update pins` workflow:
-
-          - `prek update --cooldown-days 7`: the pre-commit hook revisions in `.pre-commit-config.yaml`
-          - `scripts/upgrade_pins.py`: the collection pins in `requirements.yml`
-
-          The checks on this pull request judge the raise. The branch is rebuilt on `main` every week while this stays open.
-          BODY
-          number="$(gh pr list --head "$BRANCH" --base "$BASE" --state open \
-            --json number --jq '.[0].number // empty')"
-          if [ -n "$number" ]; then
-            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
-          else
-            gh pr create --head "$BRANCH" --base "$BASE" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
-          fi
+    with:
+      command: |
+        set -e
+        python3 -m pip install --user pyyaml==6.0.3 packaging==26.3
+        python3 scripts/upgrade_pins.py --self-test
+        python3 scripts/upgrade_pins.py
+      files: requirements.yml
+    secrets:
+      # Passed by name: only the job that opens the pull request receives its value.
+      UPDATE_PINS_TOKEN: ${{ secrets.UPDATE_PINS_TOKEN }}

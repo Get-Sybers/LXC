@@ -1,0 +1,10 @@
+---
+changed:
+  - >-
+    CI takes its lint and documentation checks, its verdict, the nightly link check and the weekly raise of the
+    pins from BalrogsGate v0.8.0, as the other repositories do. New here are the share of comments, the spelling,
+    the links between pages, the title of a pull request and the security policy. The Molecule lanes, the template
+    builds and the check of the premise stay as they are.
+  - The checks run with ansible-lint 26.11.1 (was 26.9.0), the version that ``.pre-commit-config.yaml`` names.
+fixed:
+  - Four how-to pages linked to a section of ``doc/howto/build-a-template.md`` under its old name.
