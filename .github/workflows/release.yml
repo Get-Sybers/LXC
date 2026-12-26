@@ -37,7 +37,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-release-image.yml@v0.7.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-release-image.yml@v0.8.0
     permissions:
       actions: read # who may approve, and who did
       contents: write # the Git tag of the release

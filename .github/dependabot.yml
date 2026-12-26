@@ -1,4 +1,6 @@
 ---
+# BalrogsGate and the modules of Get-Sybers are taken without the cooldown,
+# BalrogsGate the day after its release.
 version: 2
 updates:
   - package-ecosystem: github-actions

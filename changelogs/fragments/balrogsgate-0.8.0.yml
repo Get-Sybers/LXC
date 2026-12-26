@@ -1,0 +1,5 @@
+---
+changed:
+  - >-
+    CI calls BalrogsGate v0.8.0 (was v0.7.0), and the checks run with ansible-core 2.22.1 (was 2.21.5), the
+    version that the release workflow builds the templates with.
