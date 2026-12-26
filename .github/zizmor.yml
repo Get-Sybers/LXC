@@ -5,4 +5,5 @@ rules:
       policies:
         "*": hash-pin
         "get-sybers/.github/*": ref-pin
+        "Get-Sybers/BalrogsGate/*": ref-pin
         "ansible/ansible-content-actions/*": ref-pin

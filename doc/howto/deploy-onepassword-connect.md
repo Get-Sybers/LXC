@@ -14,7 +14,7 @@ creates the CT from it and does nothing but drop in the credentials and start th
 
 | Piece | What it is |
 | --- | --- |
-| `templates/op-connect` + `.github/workflows/templates.yml` | The released template: Debian 13 with the Connect binaries, units, service user and the baseline baked in; published as the signed, attested OCI image `ghcr.io/<owner>/lxc/op-connect:v<version>` in GHCR, and tagged `op-connect/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
+| `templates/op-connect` + `.github/workflows/release.yml` | The released template: Debian 13 with the Connect binaries, units, service user and the baseline baked in; published as the signed, attested OCI image `ghcr.io/<owner>/lxc/op-connect:v<version>` in GHCR, and tagged `op-connect/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
 | `lxc_guest` role | Pulls the `op-connect` image from GHCR into the node's `local` template cache with Proxmox's OCI support (the image digest is its identity; a checksum-pinned release tarball is the fallback), creates the CT from it (unprivileged, ownership-marked), reaches it over `pct exec`, re-asserts the baseline inside it. |
 | `lxc_onepassword_connect` role + `deploy-onepassword-connect.yml` | `bake` is what the template carries; `container` hands the placement to `lxc_guest`; `server` installs the credentials and starts the baked `op-connect-api` / `op-connect-sync` units inside the CT. |
 | `lxc_onepassword_item` role + `reflect-onepassword-credentials.yml` | Upsert one credential per entry into 1Password via the Connect API (`onepassword.connect.generic_item`). |
@@ -120,7 +120,7 @@ ansible-playbook playbooks/deploy-onepassword-connect.yml --tags destroy -e lxc_
   installs `/usr/local/bin/connect-api` and `connect-sync` into the template. Each runs under `systemd` as the unprivileged `opuser`, with
   `SSL_CERT_FILE` pointing at the system CA bundle and the credentials/data under `~/.op` — the same contract the image declares. To
   upgrade: raise `lxc_onepassword_connect_version` (the Connect release) and `lxc_template_version` in `templates/op-connect/template.yml`,
-  publish it with the Templates workflow (it pushes `ghcr.io/<owner>/lxc/op-connect:v<new>` and tags `op-connect/v<new>`), raise
+  release it (the run publishes `ghcr.io/<owner>/lxc/op-connect:v<new>` and tags `op-connect/v<new>`), raise
   `lxc_onepassword_connect_template_version` to match in the role defaults or inventory, and recreate the CT
   (`--tags destroy -e lxc_guest_confirm_destroy=true`, then the play). There is no checksum to pin: the image digest is the identity.
 - **Secrets hygiene.** The `1password-credentials.json` is installed `0600` owned by `opuser`; the Connect token lives only in the vaulted

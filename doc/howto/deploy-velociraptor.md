@@ -14,7 +14,7 @@ ports in the in-guest firewall, generate the configuration, create the administr
 
 | Piece | What it is |
 | --- | --- |
-| `templates/velociraptor` + `.github/workflows/templates.yml` | The released template: Debian 13 with the binary, the service user, the unit and the baseline baked in; published as the signed OCI image `ghcr.io/<owner>/lxc/velociraptor:v<version>` in GHCR, tagged `velociraptor/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
+| `templates/velociraptor` + `.github/workflows/release.yml` | The released template: Debian 13 with the binary, the service user, the unit and the baseline baked in; published as the signed OCI image `ghcr.io/<owner>/lxc/velociraptor:v<version>` in GHCR, tagged `velociraptor/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
 | `lxc_guest` role | Pulls the image from GHCR into the node's cache with Proxmox's OCI support (the image digest is its identity; a checksum-pinned release tarball is the fallback), creates the CT from it (unprivileged, ownership-marked), reaches it over `pct exec`, re-asserts the baseline inside it. |
 | `lxc_velociraptor` role + `deploy-velociraptor.yml` | `bake` is what the template carries; `container` hands the placement to `lxc_guest`; `server` opens the firewall, generates `server.config.yaml`, creates the administrator and starts the baked `velociraptor` unit inside the CT. |
 | `inventory/group_vars/all/velociraptor.yml` | The placement: node, CT id, `net0`, the public hostname, the released template's checksum. |
@@ -108,7 +108,7 @@ need it (`pct exec <vmid> -- tar -C /var/lib/velociraptor -czf - . > velocirapto
   that generate and write it, and the one that creates the administrator, are `no_log`. The initial password lives only in the vaulted
   `velociraptor.yml`.
 - **Upgrade.** Raise `lxc_velociraptor_version` and `lxc_velociraptor_binary_checksum` in `templates/velociraptor/template.yml` (the sha256
-  of the new release's `velociraptor-v<new>-linux-amd64.gz`) and raise `lxc_template_version`, publish it with the Templates workflow
+  of the new release's `velociraptor-v<new>-linux-amd64.gz`) and raise `lxc_template_version`, release it
   (`velociraptor/v<new>`), and recreate the CT from the new release (no checksum to pin: the image digest is the identity)
   (`--tags destroy -e lxc_guest_confirm_destroy=true`, then the play). Back the datastore up first and restore it into the new CT before the
   play if you want the clients and hunts to carry over.

@@ -5,7 +5,8 @@ Mirrors the Version Gate of get-sybers/godfir-toolz for LXC templates. For
 every ``templates/<name>/template.yml`` at the head commit, the files that
 decide what the baked image contains are:
 
-  templates/<name>/**                      the manifest and its README
+  templates/<name>/**                      the manifest, but not its README.md,
+                                           which is not in the image
   roles/<bake role>/tasks/bake.yml         each service role the manifest bakes
   roles/<bake role>/templates/**           (everything but lxc_guest, whose
   roles/<bake role>/files/**               baseline is listed below)
@@ -20,7 +21,7 @@ The repository's tags say what "released" means: a version whose
 accepted as the head's version; a base version that was never tagged may be
 renumbered instead, backwards included, since nothing shipped under it. (The
 full-history checkout the Version Gate runs on carries every tag.) The
-Templates workflow's refusal to overwrite an existing release is the
+release's refusal to overwrite a published version is the
 backstop; this is the gate, so a changed image never reaches ``main`` under a
 version that is already published.
 
@@ -40,6 +41,7 @@ REPO = Path(__file__).resolve().parent.parent
 VERSION_LINE = re.compile(r"^lxc_template_version:\s*['\"]?([^'\"\s#]+)['\"]?\s*(#.*)?$", re.M)
 BAKE_ROLE = re.compile(r"^\s*-\s*role:\s*get_sybers\.lxc\.([a-z][a-z0-9_]*)\s*$", re.M)
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+README = re.compile(r"^templates/[^/]+/README\.md$")
 BASELINE = "roles/lxc_guest/tasks/baseline.yml"
 BAKE = "playbooks/bake-template.yml"
 
@@ -70,7 +72,7 @@ def watched_paths(name: str, manifest: str) -> list[str]:
 
 
 def touched(changed: list[str], watched: list[str]) -> list[str]:
-    return sorted(f for f in changed if any(f == w or (w.endswith("/") and f.startswith(w)) for w in watched))
+    return sorted(f for f in changed if not README.match(f) and any(f == w or (w.endswith("/") and f.startswith(w)) for w in watched))
 
 
 def semver(v: str) -> tuple[int, int, int] | None:
@@ -134,7 +136,7 @@ def self_test() -> int:
     none = frozenset()
     cases = [
         (None, base, ["templates/x/template.yml"], none, True),                       # new template
-        (base, base, ["templates/x/README.md"], none, False),                         # changed, not raised
+        (base, base, ["templates/x/template.yml"], none, False),                      # changed, not raised
         (base, base.replace("1.0.0", "1.0.1"), ["roles/lxc_x/tasks/bake.yml"], none, True),
         (base, base.replace("1.0.0", "0.9.0"), ["templates/x/template.yml"], shipped, False),  # backwards from a release
         (base, base.replace("1.0.0", "0.9.0"), ["templates/x/template.yml"], none, True),  # renumbered, never released
@@ -154,7 +156,7 @@ def self_test() -> int:
         print(f"BAD watched paths: {watched}")
         bad = 1
     hits = touched(["roles/lxc_x/tasks/bake.yml", "roles/lxc_x/tasks/server.yml", "templates/x/README.md", "README.md"], watched)
-    if hits != ["roles/lxc_x/tasks/bake.yml", "templates/x/README.md"]:
+    if hits != ["roles/lxc_x/tasks/bake.yml"]:
         print(f"BAD touched: {hits}")
         bad = 1
     print("self-test " + ("FAILED" if bad else "passed"))

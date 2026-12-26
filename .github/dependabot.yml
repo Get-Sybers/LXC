@@ -3,16 +3,23 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    # Daily for BalrogsGate, whose release a caller takes the next day. Every
+    # other action waits its seven days.
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "06:00"
       timezone: Australia/Adelaide
     cooldown:
       default-days: 7
+      exclude:
+        - Get-Sybers/BalrogsGate*
     groups:
+      balrogsgate:
+        patterns:
+          - Get-Sybers/BalrogsGate*
       actions:
-        patterns: ["*"]
+        patterns:
+          - "*"
     labels: [dependencies, ci]
     commit-message:
       prefix: "chore(ci)"

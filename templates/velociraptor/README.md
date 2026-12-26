@@ -17,5 +17,5 @@ the administrator account and the unit's first start happen on the node, in `lxc
 To raise the Velociraptor version: change `lxc_velociraptor_version` and `lxc_velociraptor_binary_checksum` here (the sha256 of the release's
 `velociraptor-v<version>-linux-amd64.gz`, which the release has no checksums file for — compute it from the asset) and raise
 `lxc_template_version` (the Version Gate requires it for every change to the image; the release tag carries it, not the Velociraptor version),
-open a PR, then run the Templates workflow for `velociraptor` with *publish* on (its reviewer approves it; the run creates
-`velociraptor/v<new>`), then pin the new release's URL and `sha256:` in the inventory.
+open a PR, then start the
+workflow *Release a template* for `velociraptor` (the owner is asked, and the run releases `velociraptor/v<new>`), then pin the new release's URL and `sha256:` in the inventory.

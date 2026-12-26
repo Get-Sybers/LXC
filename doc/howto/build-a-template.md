@@ -38,23 +38,25 @@ A `bake` entry point is chroot-safe by construction: it installs, creates users,
 touches a credential. Everything site-specific stays in `server`, which runs in the booted container.
 
 A pull request builds what it changes. CI's `bake` job builds every template whose image the change decides (the files the Version Gate
-watches; a change to the bake play builds them all), with the toolchain, the play and the arguments of the Templates workflow below. It
+watches; a change to the bake play builds them all), with the toolchain, the play and the arguments of the release below. It
 keeps nothing and publishes nothing, and holds no permission to. So a bake that no longer works fails the pull request, not the release.
 
-## 3. The publish
+## 3. The release
 
-[`.github/workflows/templates.yml`](../../.github/workflows/templates.yml):
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml) calls BalrogsGate's release workflow, the same one that releases every image
+and template of these repositories:
 
-- **Manual only.** The workflow has no push or pull-request trigger: a run is started by hand (*Actions → Templates → Run workflow*),
-  naming one template and whether to publish it. The job runs in the `templates` environment, whose required reviewer approves every
-  run before a single step executes; nothing is baked or shipped without that approval.
-- **A bake** (publish off) builds the template from any branch and keeps the `.tar.zst` and its `.sha256` as a workflow artifact for two
-  weeks, so a change to an image can be inspected as a built image.
-- **A publish** (publish on, `main` only) bakes, then pushes the sealed `.tar.zst` unchanged — as the single `tar+zstd` layer of an OCI
-  image under a real `image.config.v1+json` config carrying the template labels — to `ghcr.io/<owner>/lxc/<name>:v<version>`. It signs
-  the image (keyless cosign), attaches a GitHub build-provenance attestation to the registry, and tags the commit `<name>/v<version>`.
-  Authentication is the workflow's built-in `GITHUB_TOKEN` with `packages: write`; no secret or key is configured. The version is never
-  an input: it is the manifest's `lxc_template_version`, read back from the artifact the bake named. **No GitHub Release is created.**
+- **Started by hand** (*Actions → Release a template → Run workflow*), naming one template. It runs from `main` only.
+- **The owner is asked, every time, and nobody else can answer.** The question stands in the environment `release`. The workflow reads that
+  environment's settings first and stops unless the owner is its one reviewer, administrators cannot skip the question and only `main` may use
+  it. Nothing is baked before the answer.
+- **It bakes, scans and publishes one digest.** The sealed `.tar.zst` is pushed unchanged, as the single `tar+zstd` layer of an OCI image under a
+  real `image.config.v1+json` config carrying the template labels. A CRITICAL or HIGH hole in a Debian package that Debian has fixed stops
+  the release; one in a pinned program is listed in the run's summary, and a newer pin closes it. The scanned digest then gets its name,
+  `ghcr.io/<owner>/lxc/<name>:v<version>`, a keyless cosign signature, a build-provenance attestation and the list of its contents (SPDX), and
+  the commit gets the tag `<name>/v<version>`. No secret or key is configured, and **no GitHub Release is created.**
+- **To inspect a changed image before that,** bake it on a Debian box with the play's own command, at the top of
+  [`playbooks/bake-template.yml`](../../playbooks/bake-template.yml). CI bakes every changed template too, and keeps nothing.
 - **The version is the template's own.** `lxc_template_version` is this repository's release of the template (`X.Y.Z`), separate from
   the service version the image carries (`lxc_template_service_version`, written to the marker as `service=`). It is raised in the pull
   request that changes the image, whether that is a new service release or a changed bake, and the Version Gate
@@ -62,11 +64,12 @@ keeps nothing and publishes nothing, and holds no permission to. So a bake that 
   `lxc-template-pin` check the `main` ruleset requires) refuses a pull request that changes a manifest directory, the service role's
   bake inputs, the `lxc_guest` baseline or the bake play without moving it forward, using the `<name>/v<version>` git tags to know what has shipped. A
   version that was never tagged may be renumbered (backwards included) instead.
-- **A publish is immutable.** The workflow refuses to push a `ghcr.io/<owner>/lxc/<name>:v<version>` tag that already exists, and the gate
+- **A release is immutable.** The workflow refuses to push a `ghcr.io/<owner>/lxc/<name>:v<version>` tag that already exists, and the gate
   keeps a changed image from reaching `main` under an already-tagged version.
 
-The `<name>/v<version>` git tag is immutable under `.github/rulesets/tags.json`. The `templates` environment is created once in the
-repository settings (*Settings → Environments*): a required reviewer and no secrets. The package is private on first publish; make it
+The `<name>/v<version>` git tag is immutable under `.github/rulesets/tags.json`. The `release` environment is created once in the
+repository settings (*Settings → Environments*): the owner as its one required reviewer, no bypass for administrators, `main` as its one
+branch, and no secrets. The package is private on first publish; make it
 public once per template in its GHCR settings so nodes can pull it without credentials.
 
 ## 4. On the node — importing from GHCR
@@ -99,12 +102,15 @@ come from the image, never from an install into a live guest.
 
 ```sh
 cosign verify ghcr.io/<owner>/lxc/<name>:v<version> \
-  --certificate-identity-regexp '^https://github.com/get-sybers/lxc/' \
+  --certificate-identity-regexp '^https://github.com/Get-Sybers/BalrogsGate/\.github/workflows/reusable-release-image\.yml@' \
+  --certificate-github-workflow-repository Get-Sybers/LXC \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/<owner>/lxc/<name>:v<version> -R get-sybers/lxc
+gh attestation verify oci://ghcr.io/<owner>/lxc/<name>:v<version> -R Get-Sybers/LXC --signer-repo Get-Sybers/BalrogsGate
 ```
 
-Both resolve the image by digest; the cosign signature and the build-provenance attestation prove it was published by this workflow.
+Both resolve the image by digest; the cosign signature and the build-provenance attestation prove it was published by BalrogsGate's
+release workflow, called from this repository. A template released before 26 December 2026 was signed by this repository's own workflow:
+there the identity starts with `https://github.com/Get-Sybers/LXC/`, and `--signer-repo` is left out.
 
 ## 6. Raising a base template
 

@@ -17,9 +17,10 @@ The manifest's keys are documented in [`doc/reference/template-manifest.md`](../
 
 1. **Bake** — `playbooks/bake-template.yml` downloads the base rootfs, verifies it against the pinned checksum, unpacks it, brings Debian's
    packages up to date, runs the bake steps inside it over `community.general.chroot`, writes `/etc/get-sybers-lxc-template` (name, version, base), seals the result as a
-   `.tar.zst`, and writes its `.sha256`. [`.github/workflows/templates.yml`](../.github/workflows/templates.yml) runs this on demand only:
-   a run is started by hand for one template, waits for the `templates` environment's required reviewer, and, when asked to publish,
-   pushes the `ghcr.io/<owner>/lxc/<name>:v<version>` OCI image (cosign-signed, provenance-attested) and tags `<name>/v<version>` in git; no GitHub Release is created.
+   `.tar.zst`, and writes its `.sha256`. [`.github/workflows/release.yml`](../.github/workflows/release.yml) runs this on demand only,
+   through BalrogsGate's release workflow: a run is started by hand for one template, the owner is asked and nobody else can answer, and
+   then the `ghcr.io/<owner>/lxc/<name>:v<version>` OCI image is baked, scanned and published (cosign-signed, provenance-attested) and the
+   commit tagged `<name>/v<version>`; no GitHub Release is created.
 2. **Pin** — the role/inventory records the image ref `lxc_<service>_template_image` (`ghcr.io/<owner>/lxc/<name>:v<version>`); the
    release tarball URL and `sha256:` (`lxc_<service>_template_url` / `lxc_<service>_template_checksum`) are the fallback.
 3. **Fetch** — on the node, `lxc_guest` downloads the artifact into the template cache with that checksum when it is not already there.
@@ -34,7 +35,7 @@ The manifest's keys are documented in [`doc/reference/template-manifest.md`](../
 2. Give the service role a chroot-safe `bake` entry point (install, users, units, `multi-user.target.wants` symlinks; no credentials, no
    `systemctl start`) and keep `server` to run-time work.
 3. Open a PR; the Version Gate requires `lxc_template_version` to move forward whenever the image changes (a version that was never
-   released may be renumbered; one whose tag exists is refused), and CI builds the template without publishing it. Once merged, run the
-   Templates workflow for the template with *publish* on; the environment's reviewer approves it and the run creates the
-   `<name>/v<version>` release. (A run with *publish* off bakes from any branch and only keeps the artifact.)
+   released may be renumbered; one whose tag exists is refused), and CI builds the template without publishing it. Add it to the list
+   in `.github/workflows/release.yml` too. Once merged, start that workflow for the template; the owner is asked, and the run creates the
+   `<name>/v<version>` release.
 4. Pin the release in `inventory/group_vars/all/<service>.yml`.

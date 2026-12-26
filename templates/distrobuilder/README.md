@@ -15,5 +15,5 @@ arrive on the node, in `lxc_distrobuilder`'s `server` entry point, and every ima
 | Consumed by | `inventory/group_vars/all/distrobuilder.yml` (`lxc_distrobuilder_template_checksum`), `playbooks/deploy-distrobuilder.yml`, `playbooks/build-distrobuilder-image.yml` |
 
 To raise the distrobuilder version: change `lxc_distrobuilder_version`, set `lxc_distrobuilder_go_toolchain` to Go's newest release,
-and raise `lxc_template_version` here (the Version Gate requires it for every change to the image; the release tag carries it), open a PR, then run the Templates workflow for `distrobuilder` with *publish* on (its reviewer approves it; the run creates
-`distrobuilder/v<new>`), then pin the new release's URL and `sha256:` in the inventory.
+and raise `lxc_template_version` here (the Version Gate requires it for every change to the image; the release tag carries it), open a PR, then start the
+workflow *Release a template* for `distrobuilder` (the owner is asked, and the run releases `distrobuilder/v<new>`), then pin the new release's URL and `sha256:` in the inventory.

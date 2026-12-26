@@ -13,7 +13,7 @@ and from then on every image is one run of the build play.
 
 | Piece | What it is |
 | --- | --- |
-| `templates/distrobuilder` + `.github/workflows/templates.yml` | The released template: Debian 13 with distrobuilder, `debootstrap`, the keys, the compressors, the directories and the baseline baked in; published as the signed OCI image `ghcr.io/<owner>/lxc/distrobuilder:v<version>` in GHCR, tagged `distrobuilder/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
+| `templates/distrobuilder` + `.github/workflows/release.yml` | The released template: Debian 13 with distrobuilder, `debootstrap`, the keys, the compressors, the directories and the baseline baked in; published as the signed OCI image `ghcr.io/<owner>/lxc/distrobuilder:v<version>` in GHCR, tagged `distrobuilder/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
 | `lxc_guest` role | Pulls the image from GHCR into the node's cache with Proxmox's OCI support (the image digest is its identity; a checksum-pinned release tarball is the fallback), creates the CT from it (unprivileged, `nesting=1`, ownership-marked), reaches it over `pct exec`, re-asserts the baseline inside it. |
 | `lxc_distrobuilder` role + `deploy-distrobuilder.yml` | `bake` is what the template carries; `container` hands the placement to `lxc_guest`; `server` asserts the markers and the baked tools and places the definitions inside the CT. |
 | `build-distrobuilder-image.yml` | `connect` reaches the running CT; `build` runs `distrobuilder build-lxc` on one definition and pulls the tarballs onto the node. |
@@ -121,5 +121,5 @@ ansible-playbook playbooks/deploy-distrobuilder.yml --tags destroy -e lxc_guest_
   from the templates under `templates/`, baked in GitHub Actions and published as OCI images in GHCR (premise rule 9).
 - **Secrets hygiene.** There are none: the box holds definitions and images. Definitions arrive from a file you hold or a URL you pinned.
 - **Upgrade.** Raise `lxc_distrobuilder_version` and `lxc_distrobuilder_go_toolchain` (Go's newest release) in
-  `templates/distrobuilder/template.yml`, publish it with the Templates workflow (`distrobuilder/v<new>`), and recreate the CT (no checksum to pin: the image digest is the identity) from the new
+  `templates/distrobuilder/template.yml`, release it (`distrobuilder/v<new>`), and recreate the CT (no checksum to pin: the image digest is the identity) from the new
   release (`--tags destroy -e lxc_guest_confirm_destroy=true`, then the deploy play). Pull the images you want to keep first.

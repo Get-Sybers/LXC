@@ -19,6 +19,6 @@ to the new service the moment its role exists, because `scripts/check_lxc_bounda
    under `--tags destroy`.
 5. **A placement template** `inventory/example/group_vars/all/<service>.yml` with `CHANGE-ME` placeholders for the CT id and the released
    template's checksum (never a real value) and, if it needs secrets, a `inventory/secrets/<service>.yml.example`.
-6. **Molecule**: a negative scenario proving `server` refuses a guest without the marker; `make conform` runs the boundary check. Open the
-   PR. Once merged, run the Templates workflow for the template with *publish* on (the environment's reviewer approves it); the run
-   creates the `<service>/v<version>` release. Then pin the checksum.
+6. **Molecule**: a negative scenario proving `server` refuses a guest without the marker; `make conform` runs the boundary check. Add the
+   template to the list in `.github/workflows/release.yml` and open the PR. Once merged, start that workflow for the template: the owner is
+   asked, and the run releases `<service>/v<version>`. Then pin the checksum.

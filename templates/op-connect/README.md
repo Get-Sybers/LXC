@@ -14,6 +14,6 @@ in `lxc_onepassword_connect`'s `server` entry point.
 | Consumed by | `lxc_onepassword_connect_template_image` (default `ghcr.io/get-sybers/lxc/op-connect:v<template release>`), `playbooks/deploy-onepassword-connect.yml` |
 
 To raise the Connect version: change `lxc_onepassword_connect_version` and raise `lxc_template_version` here (the Version Gate
-requires it for every change to the image), open a PR, then run the Templates workflow for `op-connect` with *publish* on (its
-reviewer approves it; the run creates `op-connect/v<new>`),
+requires it for every change to the image), open a PR, then start the
+workflow *Release a template* for `op-connect` (the owner is asked, and the run releases `op-connect/v<new>`),
 then raise `lxc_onepassword_connect_template_version` in the role (the deploy pulls `ghcr.io/<owner>/lxc/op-connect:v<new>` into `local:vztmpl/op-connect_<new>.tar`) and recreate the CT.

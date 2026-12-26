@@ -17,5 +17,5 @@ entry point.
 
 To raise the Semaphore version: change `lxc_semaphore_version` and `lxc_semaphore_package_checksum` here (the `.deb`'s line in the
 release's `semaphore_<version>_checksums.txt`) and raise `lxc_template_version` (the Version Gate requires it for every change to the
-image; the release tag carries it, not the Semaphore version), open a PR, then run the Templates workflow for `semaphore` with *publish*
-on (its reviewer approves it; the run creates `semaphore/v<new>`), then pin the new release's URL and `sha256:` in the inventory.
+image; the release tag carries it, not the Semaphore version), open a PR, then start the
+workflow *Release a template* for `semaphore` (the owner is asked, and the run releases `semaphore/v<new>`), then pin the new release's URL and `sha256:` in the inventory.

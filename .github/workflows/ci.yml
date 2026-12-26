@@ -15,7 +15,7 @@
 # dispatch always run everything. `ansible` is the collection gate
 # (ansible-lint, pins, sanity, changelog, build); `molecule` fans the selected
 # scenarios out over parallel lanes; `bake` builds the selected templates the
-# way the Templates workflow does and publishes nothing.
+# way a release does (release.yml) and publishes nothing.
 #
 # A job that does not run is shown as skipped, and a skipped job proves
 # nothing. So two jobs say what the others mean. `all_green`, the check a
@@ -51,6 +51,11 @@ env:
   # How many molecule lanes a change fans out over at most.
   MOLECULE_LANES: "4"
 jobs:
+  # release.yml calls BalrogsGate: its pin has to be the latest release.
+  balrogsgate:
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-latest-release.yml@v0.7.0
+    permissions:
+      contents: read
   lint:
     runs-on: ubuntu-24.04
     permissions:
@@ -233,10 +238,10 @@ jobs:
   bake:
     needs: plan
     # Runs unless the plan said in so many words that no template is affected.
-    # The steps are the Templates workflow's own, up to the sealed artifact:
-    # the same toolchain, the same play, the same arguments. What differs is
-    # what is left out. Nothing is restored from a cache, nothing is kept and
-    # nothing is published, and the job holds no permission to publish.
+    # The steps are those of a release (release.yml calls BalrogsGate's), up to
+    # the sealed artifact: the same toolchain, the same play, the same
+    # arguments. What differs is what is left out. Nothing is kept and nothing
+    # is published, and the job holds no permission to publish.
     if: needs.plan.outputs.bake != '[]'
     runs-on: ubuntu-24.04
     permissions:
@@ -295,6 +300,7 @@ jobs:
     name: all_green
     if: ${{ always() }}
     needs:
+      - balrogsgate
       - lint
       - plan
       - ansible
@@ -309,7 +315,12 @@ jobs:
     # only where the plan said in so many words that the job is not needed, so
     # a plan that said nothing at all asks for everything.
     steps:
+      - name: balrogsgate succeeded
+        env:
+          RESULT: ${{ needs.balrogsgate.result }}
+        run: test "$RESULT" = success
       - name: lint succeeded
+        if: ${{ always() }}
         env:
           RESULT: ${{ needs.lint.result }}
         run: test "$RESULT" = success

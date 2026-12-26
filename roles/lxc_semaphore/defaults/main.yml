@@ -8,7 +8,7 @@ lxc_semaphore_node: "{{ lxc_node }}"
 lxc_semaphore_vmid: 0
 lxc_semaphore_hostname: semaphore
 # The released semaphore template (templates/semaphore, built and published by
-# .github/workflows/templates.yml). lxc_guest fetches it into the node's
+# .github/workflows/release.yml). lxc_guest fetches it into the node's
 # template cache by checksum when it is not there; the checksum is pinned in
 # the inventory from the release, and an empty one is refused.
 # This repository's release of the semaphore template (templates/semaphore/

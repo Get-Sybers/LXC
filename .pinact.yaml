@@ -8,6 +8,9 @@ files:
 ignore_actions:
   - name: get-sybers/\.github/.*
     ref: main
+  # An exact release, which is immutable. BalrogsGate asks its callers for it.
+  - name: Get-Sybers/BalrogsGate/\.github/workflows/.*
+    ref: v\d+\.\d+\.\d+
   - name: ansible/ansible-content-actions/.*
     ref: main
 min_age:
