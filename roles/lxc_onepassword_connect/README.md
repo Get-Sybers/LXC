@@ -34,13 +34,13 @@ role) and this role over `pct exec`.
 | --- | --- | --- |
 | `lxc_onepassword_connect_node` | `{{ lxc_node }}` | PVE node the CT lives on. |
 | `lxc_onepassword_connect_vmid` | `0` (refused) | CT id; the inventory sets it. |
-| `lxc_onepassword_connect_template_version` | `0.1.3` | This repository's release of the `op-connect` template (the manifest's `lxc_template_version`): names the artifact and the tag; `server` refuses a guest baked at another. |
+| `lxc_onepassword_connect_template_version` | `0.1.4` | This repository's release of the `op-connect` template (the manifest's `lxc_template_version`): names the artifact and the tag; `server` refuses a guest baked at another. |
 | `lxc_onepassword_connect_template` | `local:vztmpl/op-connect_<template release>.tar` | The OCI import's file in the template cache, named per release so a raised release is pulled rather than the cached previous one reused. |
 | `lxc_onepassword_connect_template_checksum` | `""` (fetch refused) | The release's `sha256:`, pinned in the inventory. |
 | `lxc_onepassword_connect_storage` | `{{ lxc_storage }}` | CT rootfs storage (the shared Ceph pool for HA). |
 | `lxc_onepassword_connect_net0` | DHCP on `{{ lxc_bridge }}` | Full Proxmox net0; set a static `ip=/gw=` for a fixed address. |
 | `lxc_onepassword_connect_features` | `["nesting=1"]` | Debian 13's systemd 257 needs nesting; the CT stays unprivileged. |
-| `lxc_onepassword_connect_version` | `1.8.3` | Connect release the image carries; `server` refuses a template whose marker says another. Set in `templates/op-connect/template.yml` for the bake. |
+| `lxc_onepassword_connect_version` | `1.8.5` | Connect release the image carries; `server` refuses a template whose marker says another. Set in `templates/op-connect/template.yml` for the bake. |
 | `lxc_onepassword_connect_arch` | `amd64` | Image arch to extract (`arm64` on a Pi). |
 | `lxc_onepassword_connect_credentials_src` | `{{ inventory_dir }}/secrets/1password-credentials.json` | Path to the `1password-credentials.json` (**secret**). Defaults to the collection's gitignored `inventory/secrets/` so the deploy needs nothing on the command line for it. |
 | `lxc_onepassword_connect_sync_port` | `8081` | Port `connect-sync`'s own HTTP endpoint listens on (`OP_HTTP_PORT`); the API keeps `lxc_onepassword_connect_api_port`. Both binaries default to 8080 and share the container's network namespace, so `server` installs a drop-in moving sync. |

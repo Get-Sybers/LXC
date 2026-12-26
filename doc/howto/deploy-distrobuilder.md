@@ -108,8 +108,8 @@ ansible-playbook playbooks/deploy-distrobuilder.yml --tags destroy -e lxc_guest_
 
 - **Built from the module, not downloaded.** Upstream publishes no binaries (its own install path is a snap or `go install`), so the bake
   runs `go install github.com/lxc/distrobuilder/v3/distrobuilder@v<version>` with the tags upstream's Makefile sets. The module zip is fetched
-  through `proxy.golang.org` and checked against `sum.golang.org`, and so is the `go1.25.12` toolchain the module's `go.mod` declares, which
-  Debian 13's older `go` downloads to build it. The toolchain, the compiler and the module cache are purged before the image is sealed.
+  through `proxy.golang.org` and checked against `sum.golang.org`, and so is the `go1.27.5` toolchain (Go's newest, never older than the
+  module's `go.mod` declares), which Debian 13's older `go` downloads to build it. The toolchain, the compiler and the module cache are purged before the image is sealed.
 - **Root inside an unprivileged CT.** distrobuilder must run as root: it chroots into the rootfs it assembles, mounts `proc` and `sysfs`
   into it, and creates the device nodes a bootstrap needs. In an unprivileged Proxmox CT that root is the user-namespace root, and three
   node facts make the build work: `nesting=1` (the nested-container AppArmor profile), the cache under `/var/cache/lxc/` (the tree that
@@ -120,6 +120,6 @@ ansible-playbook playbooks/deploy-distrobuilder.yml --tags destroy -e lxc_guest_
   for an LXC or Incus host, or for `pct create` by hand — and not a released template of this collection: `lxc_guest` creates guests only
   from the templates under `templates/`, baked in GitHub Actions and published as OCI images in GHCR (premise rule 9).
 - **Secrets hygiene.** There are none: the box holds definitions and images. Definitions arrive from a file you hold or a URL you pinned.
-- **Upgrade.** Raise `lxc_distrobuilder_version` (and `lxc_distrobuilder_go_toolchain` when the new `go.mod` asks for a newer one) in
+- **Upgrade.** Raise `lxc_distrobuilder_version` and `lxc_distrobuilder_go_toolchain` (Go's newest release) in
   `templates/distrobuilder/template.yml`, publish it with the Templates workflow (`distrobuilder/v<new>`), and recreate the CT (no checksum to pin: the image digest is the identity) from the new
   release (`--tags destroy -e lxc_guest_confirm_destroy=true`, then the deploy play). Pull the images you want to keep first.

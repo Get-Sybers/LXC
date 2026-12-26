@@ -16,7 +16,7 @@ lxc_distrobuilder_hostname: distrobuilder
 # release tag and the template marker, and server refuses a guest baked at
 # another. Raised with every change to the image; the service version below
 # is what the image carries.
-lxc_distrobuilder_template_version: "0.1.3"
+lxc_distrobuilder_template_version: "0.1.4"
 lxc_distrobuilder_template_name: "distrobuilder"
 lxc_distrobuilder_template_file: >-
   debian-13-distrobuilder_{{ lxc_distrobuilder_template_version }}_{{ lxc_distrobuilder_arch }}.tar.zst
@@ -57,14 +57,15 @@ lxc_distrobuilder_group: distrobuilder
 # agree. Upstream publishes no binaries, so the bake builds the pinned release
 # of the Go module: `go install github.com/lxc/distrobuilder/v3/distrobuilder@v<version>`,
 # fetched through the Go module proxy and verified against the Go checksum
-# database (sum.golang.org), with the Go toolchain the module declares.
+# database (sum.golang.org), with the Go toolchain below.
 lxc_distrobuilder_version: "3.4.0"
 lxc_distrobuilder_arch: amd64
 lxc_distrobuilder_go_module: github.com/lxc/distrobuilder/v3
-# The toolchain the module's go.mod declares (its `go` line). Debian 13 ships
+# Go's newest release: the binary carries its standard library, holes included.
+# Never older than the module's go.mod declares (its `go` line). Debian 13 ships
 # an older Go, which downloads this one via GOTOOLCHAIN — itself verified
 # against the checksum database — before building.
-lxc_distrobuilder_go_toolchain: go1.25.12
+lxc_distrobuilder_go_toolchain: go1.27.5
 # The build tags upstream's Makefile sets (no container-image storage back ends).
 lxc_distrobuilder_go_flags: "-tags=containers_image_storage_stub,containers_image_docker_daemon_stub,containers_image_openpgp"
 # What the baked image carries for the builds: debootstrap and the Debian and

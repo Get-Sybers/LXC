@@ -16,7 +16,7 @@ lxc_semaphore_hostname: semaphore
 # release tag and the template marker, and server refuses a guest baked at
 # another. Raised with every change to the image; the service version below
 # is what the image carries.
-lxc_semaphore_template_version: "0.1.2"
+lxc_semaphore_template_version: "0.1.3"
 lxc_semaphore_template_name: "semaphore"
 lxc_semaphore_template_file: >-
   debian-13-semaphore_{{ lxc_semaphore_template_version }}_{{ lxc_semaphore_arch }}.tar.zst
@@ -53,12 +53,12 @@ lxc_semaphore_group: semaphore
 # template.yml sets the same values for the bake, so the image and the deploy
 # agree. The package checksum is the .deb's line in the release's
 # semaphore_<version>_checksums.txt; raise the three together.
-lxc_semaphore_version: "2.19.16"
+lxc_semaphore_version: "2.20.26"
 lxc_semaphore_arch: amd64
 lxc_semaphore_release_base: "https://github.com/semaphoreui/semaphore/releases/download"
 lxc_semaphore_package_file: "semaphore_{{ lxc_semaphore_version }}_linux_{{ lxc_semaphore_arch }}.deb"
 lxc_semaphore_package_url: "{{ lxc_semaphore_release_base }}/v{{ lxc_semaphore_version }}/{{ lxc_semaphore_package_file }}"
-lxc_semaphore_package_checksum: "sha256:56c4ac99b712b3fde11a7d600a0789870a3b945bab0c12f41d91864e0aeb85b8"
+lxc_semaphore_package_checksum: "sha256:7df4cd435e6132645aa42a82e6943be5df57c8ed8d9646eab65fab3eca0bdd1a"
 # What the baked image carries besides the package: the tools Semaphore's tasks
 # shell out to. The package itself depends on git only; ansible-core gives the
 # guest ansible-playbook and ansible-galaxy, the ssh client, sshpass and rsync

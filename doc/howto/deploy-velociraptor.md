@@ -50,7 +50,7 @@ The administrator is created once, when absent; its password is managed in the G
 ## Step 2 — Deploy the Velociraptor LXC
 
 The placement — node, CT id, `net0`, the public hostname — is your `inventory/group_vars/all/velociraptor.yml`; the secrets file is the only
-input left for the command line. The CT lands on the `lxc_hosts` node running Velociraptor `0.77.3` (`amd64`).
+input left for the command line. The CT lands on the `lxc_hosts` node running Velociraptor `0.77.6` (`amd64`).
 
 Run it **on the node** that will host the CT:
 

@@ -10,6 +10,7 @@ decide what the baked image contains are:
   roles/<bake role>/templates/**           (everything but lxc_guest, whose
   roles/<bake role>/files/**               baseline is listed below)
   roles/lxc_guest/tasks/baseline.yml       the baseline every template runs
+  playbooks/bake-template.yml              the bake every template goes through
 
 When any of them differs between the base and the head commit, the manifest's
 ``lxc_template_version`` must be a literal ``X.Y.Z`` at the head and must have
@@ -40,6 +41,7 @@ VERSION_LINE = re.compile(r"^lxc_template_version:\s*['\"]?([^'\"\s#]+)['\"]?\s*
 BAKE_ROLE = re.compile(r"^\s*-\s*role:\s*get_sybers\.lxc\.([a-z][a-z0-9_]*)\s*$", re.M)
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 BASELINE = "roles/lxc_guest/tasks/baseline.yml"
+BAKE = "playbooks/bake-template.yml"
 
 
 def git(*args: str) -> str:
@@ -59,7 +61,7 @@ def manifest_version(text: str) -> str | None:
 
 def watched_paths(name: str, manifest: str) -> list[str]:
     """Path prefixes (a trailing slash means a tree) that decide the image."""
-    paths = [f"templates/{name}/", BASELINE]
+    paths = [f"templates/{name}/", BASELINE, BAKE]
     for role in BAKE_ROLE.findall(manifest):
         if role == "lxc_guest":
             continue
@@ -147,7 +149,7 @@ def self_test() -> int:
         print(("ok  " if ok == expect else "BAD ") + msg)
         bad |= ok != expect
     watched = watched_paths("x", base)
-    expect_watched = ["templates/x/", BASELINE, "roles/lxc_x/tasks/bake.yml", "roles/lxc_x/templates/", "roles/lxc_x/files/"]
+    expect_watched = ["templates/x/", BASELINE, BAKE, "roles/lxc_x/tasks/bake.yml", "roles/lxc_x/templates/", "roles/lxc_x/files/"]
     if watched != expect_watched:
         print(f"BAD watched paths: {watched}")
         bad = 1

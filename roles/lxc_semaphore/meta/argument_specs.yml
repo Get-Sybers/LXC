@@ -26,7 +26,7 @@ argument_specs:
       lxc_semaphore_template_version:
         type: str
         required: false
-        default: "0.1.2"
+        default: "0.1.3"
         description: >-
           This repository's release of the semaphore template (the manifest's lxc_template_version, X.Y.Z):
           names the artifact and the tag; server refuses a guest baked at another.
@@ -139,7 +139,7 @@ argument_specs:
       lxc_semaphore_version:
         type: str
         required: false
-        default: "2.19.16"
+        default: "2.20.26"
         description: "Semaphore release to bake; names the template and the package."
       lxc_semaphore_arch:
         type: str
@@ -160,7 +160,7 @@ argument_specs:
       lxc_semaphore_package_checksum:
         type: str
         required: false
-        default: "sha256:56c4ac99b712b3fde11a7d600a0789870a3b945bab0c12f41d91864e0aeb85b8"
+        default: "sha256:7df4cd435e6132645aa42a82e6943be5df57c8ed8d9646eab65fab3eca0bdd1a"
         description: "The .deb's sha256 from the release's checksums.txt; a package without it is refused."
       lxc_semaphore_bake_packages:
         type: list
@@ -211,14 +211,14 @@ argument_specs:
       lxc_semaphore_template_version:
         type: str
         required: false
-        default: "0.1.2"
+        default: "0.1.3"
         description: >-
           This repository's release of the semaphore template (the manifest's lxc_template_version, X.Y.Z):
           names the artifact and the tag; server refuses a guest baked at another.
       lxc_semaphore_version:
         type: str
         required: false
-        default: "2.19.16"
+        default: "2.20.26"
         description: "The release the template must carry; server refuses another."
       lxc_semaphore_user:
         type: str

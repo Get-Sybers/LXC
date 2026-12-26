@@ -37,14 +37,14 @@ and client API, and this role over `pct exec`.
 | --- | --- | --- |
 | `lxc_velociraptor_node` | `{{ lxc_node }}` | PVE node the CT lives on. |
 | `lxc_velociraptor_vmid` | `0` (refused) | CT id; the inventory sets it. |
-| `lxc_velociraptor_template_version` | `0.1.0` | This repository's release of the `velociraptor` template (the manifest's `lxc_template_version`): names the artifact and the tag; `server` refuses a guest baked at another. |
+| `lxc_velociraptor_template_version` | `0.1.1` | This repository's release of the `velociraptor` template (the manifest's `lxc_template_version`): names the artifact and the tag; `server` refuses a guest baked at another. |
 | `lxc_velociraptor_template` | `local:vztmpl/debian-13-velociraptor_<template release>_<arch>.tar.zst` | The released template. |
 | `lxc_velociraptor_template_checksum` | `""` (fetch refused) | The release's `sha256:`, pinned in the inventory. |
 | `lxc_velociraptor_rootfs_gb` / `_cores` / `_memory_mb` | `16` / `2` / `2048` | Velociraptor keeps every client's files and the hunts in its datastore. |
 | `lxc_velociraptor_net0` | DHCP on `{{ lxc_bridge }}` | Full Proxmox net0; set a static `ip=/gw=` for a fixed address. |
 | `lxc_velociraptor_features` | `["nesting=1"]` | Debian 13's systemd 257 needs nesting; the CT stays unprivileged. |
-| `lxc_velociraptor_version` | `0.77.3` | Velociraptor release the image carries; `server` refuses a template whose marker says another. Set in `templates/velociraptor/template.yml` for the bake. |
-| `lxc_velociraptor_binary_checksum` | the `0.77.3` amd64 `.gz`'s `sha256:` | The release has no checksums file, so it is the asset's own sha256; raised with the version. |
+| `lxc_velociraptor_version` | `0.77.6` | Velociraptor release the image carries; `server` refuses a template whose marker says another. Set in `templates/velociraptor/template.yml` for the bake. |
+| `lxc_velociraptor_binary_checksum` | the `0.77.6` amd64 `.gz`'s `sha256:` | The release has no checksums file, so it is the asset's own sha256; raised with the version. |
 | `lxc_velociraptor_gui_port` / `_frontend_port` | `8889` / `8000` | The GUI and the client frontend; the only ports the in-guest firewall opens. |
 | `lxc_velociraptor_api_port` / `_monitoring_port` | `8001` / `8003` | The gRPC API and monitoring; loopback-only, not opened. |
 | `lxc_velociraptor_firewall_allow` | GUI + frontend | Inbound ports the in-guest firewall opens (default-deny otherwise). |
