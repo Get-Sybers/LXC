@@ -16,10 +16,12 @@ collections:
   # than declared in galaxy.yml — a galaxy.yml dependency resolves from a Galaxy
   # server, which a git-only collection cannot satisfy. The repository is
   # `proxmaxxing`; the collection it builds is get_sybers.cluster. Pinned to the
-  # `v0.1.0` release tag (standards §13: an immutable tag is a valid exact pin).
+  # commit that allows ansible.posix 2 and community.general 14, which v0.1.0 does
+  # not (standards §13: a full commit SHA is a valid exact pin). It moves to a
+  # `vX.Y.Z` tag once one is cut.
   - name: https://github.com/get-sybers/proxmaxxing.git
     type: git
-    version: "v0.1.0"
+    version: "92f0525fa8aca9098ccd28e0e3d74fd2d86b6ba0"
   # Test and build tooling, not runtime dependencies of the roles: molecule's
   # docker driver drives the Debian test container through community.docker and
   # syncs the scenario context with ansible.posix.synchronize; the template bake
