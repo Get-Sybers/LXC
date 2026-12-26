@@ -1,0 +1,9 @@
+---
+added:
+  - >-
+    ``.bestpractices.json`` proposes the answers for the OpenSSF Best Practices badge, each with the file or page
+    that proves it.
+security:
+  - >-
+    ``SECURITY.md`` links the form for a private report. GitHub's private vulnerability reports were switched off
+    until 26 December 2026, so only the owner reached that form.

@@ -1,10 +1,13 @@
 # Security
 
-Use **Security → Report a vulnerability** on this repository (GitHub private
-vulnerability reporting). Do not open a public issue for a security problem.
+Report a vulnerability privately with
+[this repository's form](https://github.com/Get-Sybers/LXC/security/advisories/new)
+(**Security → Report a vulnerability**). Do not open a public issue for a
+security problem.
 
 You will get an acknowledgement within 5 working days. Fixes ship as a patch
-release with a `CHANGELOG.md` entry under *Security*.
+release with a `CHANGELOG.md` entry under *Security*, and the vulnerability is
+disclosed in a security advisory after that.
 
 Only the latest minor release line receives security fixes.
 
