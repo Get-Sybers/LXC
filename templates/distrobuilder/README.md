@@ -14,6 +14,6 @@ arrive on the node, in `lxc_distrobuilder`'s `server` entry point, and every ima
 | Bake steps | `lxc_guest` `baseline`, then `lxc_distrobuilder` `bake` |
 | Consumed by | `inventory/group_vars/all/distrobuilder.yml` (`lxc_distrobuilder_template_checksum`), `playbooks/deploy-distrobuilder.yml`, `playbooks/build-distrobuilder-image.yml` |
 
-To raise the distrobuilder version: change `lxc_distrobuilder_version` and, when its `go.mod` moved on, `lxc_distrobuilder_go_toolchain`,
+To raise the distrobuilder version: change `lxc_distrobuilder_version`, set `lxc_distrobuilder_go_toolchain` to Go's newest release,
 and raise `lxc_template_version` here (the Version Gate requires it for every change to the image; the release tag carries it), open a PR, then run the Templates workflow for `distrobuilder` with *publish* on (its reviewer approves it; the run creates
 `distrobuilder/v<new>`), then pin the new release's URL and `sha256:` in the inventory.

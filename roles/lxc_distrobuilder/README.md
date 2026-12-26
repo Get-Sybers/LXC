@@ -51,7 +51,7 @@ only: this role over `pct exec`.
 | `lxc_distrobuilder_net0` | DHCP on `{{ lxc_bridge }}` | Full Proxmox net0; set a static `ip=/gw=` for a fixed address. |
 | `lxc_distrobuilder_features` | `["nesting=1"]` | Lets a build mount `proc`/`sysfs` into the rootfs it assembles; the CT stays unprivileged. |
 | `lxc_distrobuilder_version` | `3.4.0` | distrobuilder release the image carries (names the Go module version); `server` refuses a template whose marker says another. Set in `templates/distrobuilder/template.yml` for the bake. |
-| `lxc_distrobuilder_go_toolchain` | `go1.25.12` | The toolchain the module declares; Debian's older `go` downloads and verifies it. |
+| `lxc_distrobuilder_go_toolchain` | `go1.27.5` | Go's newest release, never older than the module declares; Debian's older `go` downloads and verifies it. |
 | `lxc_distrobuilder_cache_dir` | `/var/cache/lxc/distrobuilder` | `--cache-dir`: where the rootfs is assembled, under the tree the nested profile allows `proc` mounts in. |
 | `lxc_distrobuilder_definitions` | `[]` | `{name, src}` or `{name, url, checksum}` entries `server` places in `/var/lib/distrobuilder/definitions`. |
 | `lxc_distrobuilder_build_definition` | `""` (required by `build`) | The definition's file name. |

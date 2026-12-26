@@ -13,7 +13,7 @@ lxc_velociraptor_hostname: velociraptor
 # another. Raised with every change to the image; the service version below is
 # what the image carries. lxc_guest fetches the template into the node's cache
 # by the checksum the inventory pins; an empty checksum is refused.
-lxc_velociraptor_template_version: "0.1.0"
+lxc_velociraptor_template_version: "0.1.1"
 lxc_velociraptor_template_name: "velociraptor"
 lxc_velociraptor_template_file: >-
   debian-13-velociraptor_{{ lxc_velociraptor_template_version }}_{{ lxc_velociraptor_arch }}.tar.zst
@@ -51,12 +51,12 @@ lxc_velociraptor_group: velociraptor
 # agree. Velociraptor ships one Go binary per release, gzipped; the pinned
 # checksum is the .gz asset's sha256 (the release publishes no checksums file,
 # so it is computed from the asset itself). Raise the three together.
-lxc_velociraptor_version: "0.77.3"
+lxc_velociraptor_version: "0.77.6"
 lxc_velociraptor_arch: amd64
 lxc_velociraptor_release_base: "https://github.com/Velocidex/velociraptor/releases/download"
 lxc_velociraptor_binary_file: "velociraptor-v{{ lxc_velociraptor_version }}-linux-{{ lxc_velociraptor_arch }}.gz"
 lxc_velociraptor_binary_url: "{{ lxc_velociraptor_release_base }}/v{{ lxc_velociraptor_version }}/{{ lxc_velociraptor_binary_file }}"
-lxc_velociraptor_binary_checksum: "sha256:c2c4eb585f16b622cd57de04995a7a13c076ee455bc2a828fd9243cec2ccfed8"
+lxc_velociraptor_binary_checksum: "sha256:6ee4889530aa4fff2d333e6908d0fa67b72c40f6a95782d4d7721dd25c3fea49"
 # gzip (base image) unpacks the .gz; ca-certificates is for the binary's own
 # outbound TLS. Nothing else is baked in: Velociraptor is self-contained.
 lxc_velociraptor_bake_packages:

@@ -1,0 +1,19 @@
+---
+security:
+  - >-
+    templates - Every template carries Debian's updates of the day it is baked. The bake started from
+    Proxmox's stock Debian 13.6 and left its packages as they were, and no role updates a container that
+    runs. Each released template had 3 or 4 critical and about 90 high holes that Debian had fixed. Release and
+    deploy the new versions, ``op-connect`` 0.1.4, ``semaphore`` 0.1.3, ``distrobuilder`` 0.1.4,
+    ``velociraptor`` 0.1.1, ``ghost9`` 0.1.5 and ``gitlab-mirror`` 0.4.1.
+  - >-
+    lxc_distrobuilder - distrobuilder is built with Go 1.27.5 instead of 1.25.12, whose standard library
+    left 15 known holes in the binary.
+changed:
+  - lxc_onepassword_connect - 1Password Connect 1.8.5 (was 1.8.3).
+  - >-
+    lxc_semaphore - Semaphore 2.20.26 (was 2.19.16). It reads a file inventory only from inside a
+    repository. An inventory saved with an absolute path fails until it is changed
+    (``doc/howto/deploy-semaphore.md``).
+  - lxc_velociraptor - Velociraptor 0.77.6 (was 0.77.3).
+  - The Version Gate asks for a new version of every template when ``playbooks/bake-template.yml`` changes.

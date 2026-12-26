@@ -27,9 +27,10 @@ It runs as root on a build host (the GitHub Actions runner) and never touches a 
 | --- | --- |
 | base | The stock `debian-13-standard` template is downloaded from `download.proxmox.com` over plain HTTP, as `pveam` fetches it (the host is not served over TLS), and verified against the `sha512` Proxmox publishes for it in its own signed index, pinned in the manifest: the checksum is the verification. |
 | unpack | `tar --zstd --numeric-owner --xattrs` into a work rootfs; `/proc`, `/sys`, `/dev`, `/dev/pts` are mounted; a resolver and a `policy-rc.d` that refuses service starts are dropped in for the duration of the bake. |
+| update | Debian's packages are brought up to date. The base is as old as its release, and no role updates a container that runs, so a fix of Debian's reaches a container only through a new template. |
 | bake steps | Each `lxc_template_bake` entry runs inside the rootfs over `community.general.chroot`: first `lxc_guest` `baseline` (purge `openssh-server`, refuse any container runtime, write the baseline marker), then the service role's `bake` (install, service user, units, `multi-user.target.wants` links). |
 | marker | `/etc/get-sybers-lxc-template` records `name`, `version` and `base`. |
-| clean | apt lists and cache cleared, the resolver and `policy-rc.d` removed, `/etc/machine-id` emptied so every container derives its own. |
+| clean | apt lists and cache cleared (the directory for the lists stays, because `apt` needs it), the resolver and `policy-rc.d` removed, `/etc/machine-id` emptied so every container derives its own. |
 | seal | `tar --zstd --numeric-owner --xattrs --acls` to `<base>-<name>_<version>_<arch>.tar.zst`; the listing is asserted to carry both markers and no `/usr/sbin/sshd`; a `.sha256` in `sha256sum` format is written beside it. |
 
 A `bake` entry point is chroot-safe by construction: it installs, creates users, writes units and enables them by creating the
@@ -59,7 +60,7 @@ keeps nothing and publishes nothing, and holds no permission to. So a bake that 
   request that changes the image, whether that is a new service release or a changed bake, and the Version Gate
   ([`.github/workflows/version-gate.yml`](../../.github/workflows/version-gate.yml), `scripts/check_template_pins.py`, the
   `lxc-template-pin` check the `main` ruleset requires) refuses a pull request that changes a manifest directory, the service role's
-  bake inputs or the `lxc_guest` baseline without moving it forward, using the `<name>/v<version>` git tags to know what has shipped. A
+  bake inputs, the `lxc_guest` baseline or the bake play without moving it forward, using the `<name>/v<version>` git tags to know what has shipped. A
   version that was never tagged may be renumbered (backwards included) instead.
 - **A publish is immutable.** The workflow refuses to push a `ghcr.io/<owner>/lxc/<name>:v<version>` tag that already exists, and the gate
   keeps a changed image from reaching `main` under an already-tagged version.

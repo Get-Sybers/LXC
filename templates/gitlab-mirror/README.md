@@ -13,7 +13,7 @@ ever installed. Git is served over HTTPS only; GitLab's own SSH server stays off
 
 | | |
 | --- | --- |
-| Release tag | `gitlab-mirror/v<template release>` (`gitlab-mirror/v0.4.0`; the GitLab version is in the marker's `service=`) |
+| Release tag | `gitlab-mirror/v<template release>` (`gitlab-mirror/v0.4.1`; the GitLab version is in the marker's `service=`) |
 | Artifact | `debian-13-gitlab-mirror_<version>_<arch>.tar.zst` + `.sha256`, cosign bundle, provenance attestation |
 | Base | `debian-13-standard_13.6-1_amd64.tar.zst` from `download.proxmox.com` |
 | Bake steps | `lxc_guest` `baseline`, then `lxc_gitlab_mirror` `bake` |

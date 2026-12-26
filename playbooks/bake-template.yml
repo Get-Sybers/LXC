@@ -232,6 +232,12 @@
   tasks:
     - name: "Bake, and unmount the kernel filesystems if any step fails"
       block:
+        # The pinned base is as old as its release, and no role updates a
+        # container that runs: a fix of Debian's reaches it only here.
+        - name: "Bring the base's packages up to date"
+          ansible.builtin.apt:
+            update_cache: true
+            upgrade: dist
         - name: "Run each bake step"
           ansible.builtin.include_role:
             name: "{{ __lxc_bake_step['role'] }}"
@@ -266,6 +272,16 @@
             - /var/lib/apt/lists
             - /etc/machine-id
             - /var/lib/dbus/machine-id
+        # Without the directory Ansible's apt module fetches the lists before it
+        # does anything, the removal of a package that is not there included. The
+        # first baseline of a container with no route out then fails.
+        - name: "Leave apt its directory for the lists, empty"
+          ansible.builtin.file:
+            path: /var/lib/apt/lists
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
         - name: "An empty machine-id, so every container derives its own on first boot"
           ansible.builtin.copy:
             content: ""

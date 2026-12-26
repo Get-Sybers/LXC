@@ -10,10 +10,10 @@ lxc_template_name: velociraptor
 # Velociraptor publishes no checksums file, so the pin is the sha256 of the
 # release's gzipped linux-amd64 asset itself (velociraptor-v<version>-linux-amd64.gz);
 # the bake refuses a binary that does not match it.
-lxc_velociraptor_version: "0.77.3"
+lxc_velociraptor_version: "0.77.6"
 lxc_velociraptor_arch: amd64
-lxc_velociraptor_binary_checksum: "sha256:c2c4eb585f16b622cd57de04995a7a13c076ee455bc2a828fd9243cec2ccfed8"
-lxc_template_version: "0.1.0"
+lxc_velociraptor_binary_checksum: "sha256:6ee4889530aa4fff2d333e6908d0fa67b72c40f6a95782d4d7721dd25c3fea49"
+lxc_template_version: "0.1.1"
 lxc_template_service_version: "{{ lxc_velociraptor_version }}"
 lxc_template_arch: "{{ lxc_velociraptor_arch }}"
 lxc_template_output: "debian-13-{{ lxc_template_name }}_{{ lxc_template_version }}_{{ lxc_template_arch }}.tar.zst"

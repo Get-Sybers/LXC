@@ -56,7 +56,7 @@ makes every stored key unreadable, so keep the vaulted file.
 ## Step 2 — Deploy the Semaphore LXC
 
 The placement — node, CT id, `net0`, the external URL — is your `inventory/group_vars/all/semaphore.yml`; the secrets file is the only
-input left for the command line. The CT lands on the `lxc_hosts` node running Semaphore `2.19.16` (`amd64`).
+input left for the command line. The CT lands on the `lxc_hosts` node running Semaphore `2.20.26` (`amd64`).
 
 Run it **on the node** that will host the CT:
 
@@ -106,4 +106,5 @@ ansible-playbook playbooks/deploy-semaphore.yml --tags destroy -e lxc_guest_conf
 - **Upgrade.** Raise `lxc_semaphore_version` and `lxc_semaphore_package_checksum` in `templates/semaphore/template.yml` (the `.deb`'s line
   in the release's `checksums.txt`), publish it with the Templates workflow (`semaphore/v<new>`), and recreate the CT from the new release (no checksum to pin: the image digest is the identity)
   (`--tags destroy -e lxc_guest_confirm_destroy=true`, then the play). Back the database up first, or restore it into the new CT before the
-  play: `server` migrates whatever database it finds.
+  play: `server` migrates whatever database it finds. From 2.20 on, Semaphore reads a file inventory only from inside a repository: one that is
+  saved with an absolute path fails until you give it a local repository of its directory and the path relative to that.

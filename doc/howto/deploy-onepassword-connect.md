@@ -56,7 +56,7 @@ This gives you three things:
 The node, its storage and bridge come from the As-Is record the preflight play wrote; the credentials file comes from
 `inventory/secrets/1password-credentials.json`; the CT id is the one run-time input, given with `-e` (set
 `lxc_onepassword_connect_vmid` in `inventory/group_vars/all/onepassword.yml` instead to make an id the default for this site). The CT
-lands on that node running Connect `1.8.3` (`amd64`).
+lands on that node running Connect `1.8.5` (`amd64`).
 
 Run it **on the node** that will host the CT:
 
@@ -128,5 +128,5 @@ ansible-playbook playbooks/deploy-onepassword-connect.yml --tags destroy -e lxc_
 - **Unofficial topology.** 1Password officially supports Docker-Compose and Kubernetes. Running the binaries bare is equivalent (same
   entrypoint, env, user and paths) but self-supported — if a future image stops being a standalone binary, the premise
   ([`hardened-lxc-premise.md`](../reference/hardened-lxc-premise.md), rule 3) means a new build approach, not a container runtime inside the LXC.
-- **Architecture / version.** Default is `amd64` at tag `1.8.3`; set `lxc_onepassword_connect_arch: arm64` on a Pi host, and confirm the
+- **Architecture / version.** Default is `amd64` at tag `1.8.5`; set `lxc_onepassword_connect_arch: arm64` on a Pi host, and confirm the
   current tag on Docker Hub before pinning.

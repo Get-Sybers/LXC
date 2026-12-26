@@ -15,8 +15,8 @@ The manifest's keys are documented in [`doc/reference/template-manifest.md`](../
 
 ## How a template becomes a container
 
-1. **Bake** — `playbooks/bake-template.yml` downloads the base rootfs, verifies it against the pinned checksum, unpacks it, runs the bake
-   steps inside it over `community.general.chroot`, writes `/etc/get-sybers-lxc-template` (name, version, base), seals the result as a
+1. **Bake** — `playbooks/bake-template.yml` downloads the base rootfs, verifies it against the pinned checksum, unpacks it, brings Debian's
+   packages up to date, runs the bake steps inside it over `community.general.chroot`, writes `/etc/get-sybers-lxc-template` (name, version, base), seals the result as a
    `.tar.zst`, and writes its `.sha256`. [`.github/workflows/templates.yml`](../.github/workflows/templates.yml) runs this on demand only:
    a run is started by hand for one template, waits for the `templates` environment's required reviewer, and, when asked to publish,
    pushes the `ghcr.io/<owner>/lxc/<name>:v<version>` OCI image (cosign-signed, provenance-attested) and tags `<name>/v<version>` in git; no GitHub Release is created.

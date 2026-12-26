@@ -26,7 +26,7 @@ argument_specs:
       lxc_onepassword_connect_template_version:
         type: str
         required: false
-        default: "0.1.3"
+        default: "0.1.4"
         description: >-
           This repository's release of the op-connect template (the manifest's lxc_template_version, X.Y.Z):
           names the artifact and the tag; server refuses a guest baked at another.
@@ -167,7 +167,7 @@ argument_specs:
       lxc_onepassword_connect_version:
         type: str
         required: false
-        default: "1.8.3"
+        default: "1.8.5"
       lxc_onepassword_connect_arch:
         type: str
         required: false
@@ -198,7 +198,7 @@ argument_specs:
       lxc_onepassword_connect_template_version:
         type: str
         required: false
-        default: "0.1.3"
+        default: "0.1.4"
         description: >-
           This repository's release of the op-connect template (the manifest's lxc_template_version, X.Y.Z):
           names the artifact and the tag; server refuses a guest baked at another.
@@ -234,7 +234,7 @@ argument_specs:
       lxc_onepassword_connect_version:
         type: str
         required: false
-        default: "1.8.3"
+        default: "1.8.5"
         description: "Connect image tag to pin (confirm the current tag on Docker Hub)."
       lxc_onepassword_connect_arch:
         type: str
