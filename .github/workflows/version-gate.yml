@@ -5,8 +5,8 @@
 # changed, that template's lxc_template_version must have moved forward (a
 # version that was never released may be renumbered instead; one whose tag
 # exists is refused). The job's name is the status check the main branch
-# ruleset requires (lxc-template-pin); the Templates workflow's refusal to
-# overwrite an existing release is the backstop, this is the gate. Mirrors
+# ruleset requires (lxc-template-pin); the release's refusal to
+# overwrite a published version is the backstop, this is the gate. Mirrors
 # the Version Gate of get-sybers/godfir-toolz.
 name: Version Gate
 on:

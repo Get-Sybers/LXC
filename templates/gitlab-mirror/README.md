@@ -20,8 +20,8 @@ ever installed. Git is served over HTTPS only; GitLab's own SSH server stays off
 | Consumed by | `inventory/group_vars/all/gitlab_mirror.yml`, `inventory/secrets/gitlab-mirror.yml`, `playbooks/deploy-gitlab-mirror.yml` |
 
 To raise the GitLab version: change `lxc_gitlab_mirror_gitlab_version` and `lxc_gitlab_mirror_gitlab_package_version` here and in the
-role's defaults, and raise `lxc_template_version` (the Version Gate requires it for every change to the image), open a PR, then run the
-Templates workflow for `gitlab-mirror` with *publish* on. GitLab supports upgrades along its upgrade path only, so step through the
+role's defaults, and raise `lxc_template_version` (the Version Gate requires it for every change to the image), open a PR, then start the
+workflow *Release a template* for `gitlab-mirror`. GitLab supports upgrades along its upgrade path only, so step through the
 required stops one release at a time, snapshot the container first (`pct snapshot`), and redeploy with the new release. `gitlab-mirror-fetch` relies on
 GitLab's internal interfaces, so a new release is proven on a live node first: the program names what it misses when it starts. If GitLab
 rotates its package signing key, the bake refuses the old fingerprint: pin the new one here.

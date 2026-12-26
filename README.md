@@ -66,8 +66,8 @@ One directory per template under [`templates/`](templates/README.md):
 | [`gitlab-mirror`](templates/gitlab-mirror/README.md) | `gitlab-mirror/v<template release>` | Debian 13, `gitlab-ce` (installed, not configured), `gh`, `git`, the `gitlab-mirror-sync` and `gitlab-mirror-fetch` programs, their user, units and weekly timer, the baseline (no `sshd`) |
 | [`ghost9`](templates/ghost9/README.md) | `ghost9/v<template release>` | Debian 13, the GHOSTS stack (PostgreSQL, the .NET API, the Angular UI on nginx, n8n, Grafana) built from source as native `systemd` services, the baseline (no `sshd`) |
 
-[`playbooks/bake-template.yml`](playbooks/bake-template.yml) bakes a manifest into an artifact; [`.github/workflows/templates.yml`](.github/workflows/templates.yml)
-runs it on demand only, behind the `templates` environment's required reviewer, and publishes the signed, attested OCI image
+[`playbooks/bake-template.yml`](playbooks/bake-template.yml) bakes a manifest into an artifact; [`.github/workflows/release.yml`](.github/workflows/release.yml)
+runs it on demand through BalrogsGate's release workflow, which asks the owner every time, and publishes the scanned, signed, attested OCI image
 `ghcr.io/<owner>/lxc/<name>:v<version>` in GHCR, tagging `<name>/v<version>` in git (no GitHub Release).
 On the node, `lxc_guest` pulls the image into the cache with Proxmox's OCI support (the checksum-pinned tarball is the fallback).
 
@@ -87,7 +87,7 @@ On the node, `lxc_guest` pulls the image into the cache with Proxmox's OCI suppo
 | [`issue-gitlab-mirror-reader.yml`](playbooks/issue-gitlab-mirror-reader.yml) | the node (`localhost`) | `lxc_preflight` → reach the running CT → have the mirror's bot issue a token that only reads the mirror, when there is none or it expires soon → put it in the 1Password item the inventory names, and GitLab's certificate in `inventory/secrets/`. |
 | [`build-distrobuilder-image.yml`](playbooks/build-distrobuilder-image.yml) | the node (`localhost`) | `lxc_preflight` → reach the running CT → `distrobuilder build-lxc` on one definition inside it, `SHA256SUMS`, pull the tarballs onto the node. |
 | [`reflect-onepassword-credentials.yml`](playbooks/reflect-onepassword-credentials.yml) | anywhere that reaches the Connect API | Read the vaulted [`inventory/secrets/onepassword.yml`](inventory/secrets/onepassword.yml.example) and upsert each credential; idempotent. |
-| [`bake-template.yml`](playbooks/bake-template.yml) | a build host, as root (the Templates workflow) | Bake `templates/<name>/template.yml` into a sealed `.tar.zst` + `.sha256`; never touches a node. |
+| [`bake-template.yml`](playbooks/bake-template.yml) | a build host, as root (a release, or CI) | Bake `templates/<name>/template.yml` into a sealed `.tar.zst` + `.sha256`; never touches a node. |
 
 The plays carry no configuration of their own: every site-specific value — the node, storage, bridge, CT ids, addresses, the released
 template checksums — lives in [`inventory/`](inventory), which `ansible.cfg` points at so no `-i` is needed. The repository carries only
@@ -163,7 +163,7 @@ Run the whole suite with `make molecule` (`molecule test --all`), or one scenari
 The pull-request workflow runs only what a change can affect ([`scripts/molecule_lanes.py`](scripts/molecule_lanes.py) reads the diff): a
 docs-only change skips the collection gate and molecule; a role change runs the scenarios that drive that role (so a change to `lxc_guest`
 runs every scenario that includes it); a change to what decides a template's image (the files the Version Gate watches) builds that
-template with the Templates workflow's own steps and publishes nothing; a change to anything they all share, the bake play among it, runs
+template with the steps of a release and publishes nothing; a change to anything they all share, the bake play among it, runs
 them all. Push to `main`, the nightly schedule and a manual dispatch always run everything. The boundary check runs on every event.
 
 A job that does not run is shown as skipped, and a skipped job proves nothing, so two checks say what the others mean:

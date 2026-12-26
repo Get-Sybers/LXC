@@ -16,5 +16,5 @@ URLs, the Grafana datasource, the n8n owner account and the first start happen o
 
 To raise the GHOSTS version: change `lxc_ghost9_version` and `lxc_ghost9_source_sha256` here (the sha256 of the source tarball of the new tag,
 `https://codeload.github.com/cmu-sei/GHOSTS/tar.gz/refs/tags/v<new>`) and raise `lxc_template_version` (the Version Gate requires it for every
-change to the image), open a PR, then run the Templates workflow for `ghost9` with *publish* on (its reviewer approves it; the run creates
-`ghost9/v<new>`), then pin the new release's URL and `sha256:` in the inventory.
+change to the image), open a PR, then start the
+workflow *Release a template* for `ghost9` (the owner is asked, and the run releases `ghost9/v<new>`), then pin the new release's URL and `sha256:` in the inventory.

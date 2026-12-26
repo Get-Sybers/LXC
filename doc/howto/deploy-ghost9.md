@@ -12,7 +12,7 @@ creates the CT from it and does only the site-specific rest.
 
 | Piece | What it is |
 | --- | --- |
-| `templates/ghost9` + `.github/workflows/templates.yml` | The released template: Debian 13 with the GHOSTS stack built and installed as native services, published as the signed OCI image `ghcr.io/<owner>/lxc/ghost9:v<version>` in GHCR, tagged `ghost9/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
+| `templates/ghost9` + `.github/workflows/release.yml` | The released template: Debian 13 with the GHOSTS stack built and installed as native services, published as the signed OCI image `ghcr.io/<owner>/lxc/ghost9:v<version>` in GHCR, tagged `ghost9/v<version>` in git ([build-a-template.md](build-a-template.md)). No GitHub Release is created. |
 | `lxc_guest` role | Pulls the image from GHCR into the node's cache with Proxmox's OCI support (the image digest is its identity; a checksum-pinned release tarball is the fallback), creates the CT (unprivileged, nesting, ownership-marked), reaches it over `pct exec`, re-asserts the baseline. |
 | `lxc_ghost9` role + `deploy-ghost9.yml` | `bake` is what the template carries; `container` hands the placement to `lxc_guest`; `server` creates the Postgres role/db, writes the site config, starts all five services, provisions n8n and verifies. |
 | `inventory/group_vars/all/ghost9.yml` | The placement: node, CT id, `net0`, the public hostname, the released template's checksum. |
@@ -92,7 +92,7 @@ The database, the n8n workflows and the Grafana state go with the container; bac
 - **Secrets hygiene.** The API environment file and the Grafana datasource carry the DB password (`0640`, root/service-group); the tasks that
   write them, and the n8n owner creation, are `no_log`. The passwords live only in the vaulted `ghost9.yml`.
 - **Upgrade.** Raise `lxc_ghost9_version` and `lxc_ghost9_source_sha256` in `templates/ghost9/template.yml` and `lxc_template_version`,
-  publish it with the Templates workflow (`ghost9/v<new>`), and recreate the CT from the new release (no checksum to pin: the image digest is the identity).
+  release it (`ghost9/v<new>`), and recreate the CT from the new release (no checksum to pin: the image digest is the identity).
 
 ## On a Ludus range
 

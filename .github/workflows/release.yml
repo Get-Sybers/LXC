@@ -1,0 +1,46 @@
+---
+# Release one LXC template, at the version its manifest
+# templates/<name>/template.yml holds, as the signed and attested OCI image
+# ghcr.io/<owner>/lxc/<name>:v<version>. Started by hand from main. GitHub then
+# asks the owner, in the environment `release`, and nobody else can answer.
+#
+# Everything else is BalrogsGate's, the same for every repository that releases
+# an image or a template: it refuses a version that is published, bakes with
+# this repository's play, scans the result, publishes that very digest and tags
+# the commit <name>/v<version>.
+name: Release a template
+on:
+  workflow_dispatch:
+    inputs:
+      template:
+        description: "Template to release, at the version its manifest holds"
+        required: true
+        type: choice
+        options:
+          - op-connect
+          - semaphore
+          - distrobuilder
+          - velociraptor
+          - ghost9
+          - gitlab-mirror
+  # Checks this file, and releases nothing: a pull request that changes it.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+permissions:
+  contents: none
+# One release of a template at a time, and never one cut off halfway.
+concurrency:
+  group: release-${{ inputs.template || github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-release-image.yml@v0.7.0
+    permissions:
+      actions: read # who may approve, and who did
+      contents: write # the Git tag of the release
+      packages: write # the image, on ghcr.io
+      id-token: write # the identity it is signed with
+      attestations: write # its provenance
+    with:
+      template: ${{ inputs.template }}

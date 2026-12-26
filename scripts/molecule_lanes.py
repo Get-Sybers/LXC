@@ -128,6 +128,7 @@ GATE = (
     ("changelogs/config.yaml", "ansible"),
     ("changelogs/changelog.yaml", "ansible"),
     ("scripts/check_pins.py", "ansible"),
+    (".github/workflows/release.yml", "release"),
     (".github/workflows/version-gate.yml", "lxc-template-pin"),
     (".github/workflows/update.yml", "update"),
     ("scripts/upgrade_pins.py", "update"),
@@ -143,7 +144,6 @@ NOTHING_TO_RUN = (
 # CI has no means to run these, and why. A pull request that changes one is
 # not tested in that part, and --report says so by failing.
 NOT_RUN = (
-    (".github/workflows/templates.yml", "the release workflow: it runs only when a template is released by hand"),
     (".github/workflows/", "a workflow that does not run on a pull request"),
     (".github/rulesets/", "takes effect only once it is applied on GitHub, and nothing checks that it was"),
     ("playbooks/", "a play that runs against a Proxmox node: its proof is the run on a live node"),
@@ -416,7 +416,7 @@ def self_test() -> int:
         ("doc/howto/index.md", DOCUMENTATION, [], []),
         ("changelogs/fragments/a.yml", DOCUMENTATION, [], []),
         ("roles/lxc_x/README.md", DOCUMENTATION, alone, []),              # a role's page still runs the role's scenarios
-        ("templates/x/README.md", DOCUMENTATION, [], ["x"]),              # the Version Gate counts it into the image
+        ("templates/x/README.md", DOCUMENTATION, [], []),                 # describes the image and is not in it
         ("roles/lxc_x/tasks/server.yml", TESTED, alone, []),
         ("roles/lxc_x/tasks/bake.yml", TESTED, alone, ["x"]),
         ("roles/lxc_x/tasks/old.yml", TESTED, alone, []),                 # removed from a role that stays
@@ -434,6 +434,7 @@ def self_test() -> int:
         (".github/workflows/ci.yml", TESTED, both, ["x", "y"]),
         ("scripts/molecule_lanes.py", TESTED, both, ["x", "y"]),
         (".yamllint", BY_GATE, [], []),
+        (".github/workflows/release.yml", BY_GATE, [], []),
         (".github/workflows/version-gate.yml", BY_GATE, [], []),
         (".github/workflows/update.yml", BY_GATE, [], []),
         ("scripts/upgrade_pins.py", BY_GATE, [], []),
@@ -443,7 +444,6 @@ def self_test() -> int:
         ("playbooks/sync-x.yml", TESTED, alone, []),                      # a play a scenario runs
         ("inventory/example/group_vars/all/x.yml", TESTED, alone, []),    # configuration a scenario loads
         ("playbooks/deploy-old.yml", REMOVED, [], []),
-        (".github/workflows/templates.yml", UNTESTED, [], []),
         (".github/workflows/links.yml", UNTESTED, [], []),
         (".github/rulesets/main.json", UNTESTED, [], []),
         ("inventory/example/hosts.yml", UNTESTED, [], []),

@@ -1,0 +1,16 @@
+---
+changed:
+  - >-
+    A template is released by ``.github/workflows/release.yml``, which calls BalrogsGate's release workflow,
+    the same for every image and template of these repositories. The owner is asked for every release, in the
+    environment ``release``, and nobody else can answer. The result is scanned before it gets its version. It
+    is signed by BalrogsGate's workflow now, so ``cosign verify`` needs that identity
+    (``doc/howto/build-a-template.md``).
+  - >-
+    CI holds the pins of BalrogsGate to its latest release, and Dependabot looks for the next one every day.
+  - >-
+    The Version Gate asks for no new version when only a template's ``README.md`` changes. It is not in the image.
+removed:
+  - >-
+    The workflow ``templates.yml``, and with it the trial bake that kept its artifact for two weeks. CI bakes
+    every changed template of a pull request.

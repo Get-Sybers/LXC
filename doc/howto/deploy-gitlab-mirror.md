@@ -15,7 +15,7 @@ tokens and arm the weekly timer. What the services do is [`doc/reference/gitlab-
 
 | Piece | What it is |
 | --- | --- |
-| `templates/gitlab-mirror` + `.github/workflows/templates.yml` | The released template: Debian 13 with `gitlab-ce` (not configured), `gh`, the two mirror programs, their user and units, the baseline; published as `ghcr.io/<owner>/lxc/gitlab-mirror:v<version>` ([build-a-template.md](build-a-template.md)). |
+| `templates/gitlab-mirror` + `.github/workflows/release.yml` | The released template: Debian 13 with `gitlab-ce` (not configured), `gh`, the two mirror programs, their user and units, the baseline; published as `ghcr.io/<owner>/lxc/gitlab-mirror:v<version>` ([build-a-template.md](build-a-template.md)). |
 | `lxc_guest` role | Pulls the image, creates the CT (unprivileged, ownership-marked) with the persistent data as mount point `mp0`, reaches it over `pct exec`, re-asserts the baseline. |
 | `lxc_gitlab_mirror` role + `deploy-gitlab-mirror.yml` | `secrets` reads the credentials from 1Password; `server` writes `gitlab.rb`, reconfigures, creates the `mirror` group and its bot through GitLab's API, stores both tokens, starts `gitlab-mirror-fetch.service` and arms `gitlab-mirror-sync.timer`. |
 | `sync-gitlab-mirror.yml` | Starts a dry run, a full run or one repository by hand. |
