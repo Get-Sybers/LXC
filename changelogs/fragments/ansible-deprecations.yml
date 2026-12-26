@@ -1,0 +1,13 @@
+---
+changed:
+  - >-
+    The template builds and the plays no longer use anything that ansible-core 2.22 warns is deprecated.
+    ``ansible.posix`` is 2.2.2 (was 1.6.2) and ``community.general`` 14.1.0 (was 10.7.9): their old major
+    versions import modules that ansible-core 2.24 removes. ``get_sybers.cluster`` v0.1.0 allows neither, so
+    its pin moves to the commit of ``proxmaxxing`` that does.
+  - >-
+    The first line of the rendered files is the variable ``ansible_managed`` in
+    ``playbooks/group_vars/all/ansible_managed.yml``, because ansible-core 2.23 no longer reads it from
+    ``ansible.cfg``. The line is the same, so no template and no container changes. Only
+    ``get_sybers.lxc.deploy_ghost9_range``, run by name from another repository, wrote that repository's
+    line until now: its files change once.

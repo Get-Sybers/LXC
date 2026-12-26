@@ -97,6 +97,7 @@ EVERY_SCENARIO = (
 # ... every template build, and no scenario.
 EVERY_TEMPLATE = (
     "playbooks/bake-template.yml",
+    "playbooks/group_vars/",
 )
 # A change that only touches these never needs the heavy gates.
 LIGHT = re.compile(r"(\.md$|^doc/|^changelogs/fragments/|^(AUTHORS|MAINTAINERS)$)")
@@ -433,6 +434,7 @@ def self_test() -> int:
         ("test-requirements.txt", TESTED, both, []),
         ("templates/x/template.yml", TESTED, [], ["x"]),
         ("playbooks/bake-template.yml", TESTED, [], ["x", "y"]),
+        ("playbooks/group_vars/all/x.yml", TESTED, [], ["x", "y"]),       # variables every play loads, the bake too
         ("requirements.yml", TESTED, both, ["x", "y"]),
         (".github/workflows/ci.yml", TESTED, both, ["x", "y"]),
         ("scripts/molecule_lanes.py", TESTED, both, ["x", "y"]),
