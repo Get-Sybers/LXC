@@ -133,13 +133,15 @@ GATE = (
     (".github/workflows/update.yml", "update"),
     ("scripts/upgrade_pins.py", "update"),
 )
-# Nothing runs these: what they say takes effect in git or on GitHub.
+# Nothing runs these: what they say takes effect in git, on GitHub or, for the
+# last one, on bestpractices.dev.
 NOTHING_TO_RUN = (
     "LICENSE",
     ".gitignore",
     ".gitattributes",
     "inventory/secrets/.gitignore",
     ".github/CODEOWNERS",
+    ".bestpractices.json",
 )
 # CI has no means to run these, and why. A pull request that changes one is
 # not tested in that part, and --report says so by failing.
