@@ -1,0 +1,5 @@
+---
+# The first line of every file the roles render: {{ ansible_managed }} in their templates.
+# A variable, because ansible-core 2.23 no longer reads it from ansible.cfg. Beside the plays, because
+# the template bake has no inventory; the text is this collection's and no choice of a site.
+ansible_managed: Managed by Ansible (get_sybers.lxc) - do not edit by hand; changes will be overwritten.
