@@ -23,7 +23,7 @@ permissions:
   contents: none
 jobs:
   update:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-update.yml@v0.9.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-update.yml@v0.8.0
     permissions:
       contents: read
     with:
