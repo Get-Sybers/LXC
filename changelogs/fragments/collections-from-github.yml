@@ -1,0 +1,10 @@
+---
+changed:
+  - >-
+    Every collection comes from its own GitHub repository, at the tag of a release, and none from Ansible Galaxy. The
+    installs run with ``--offline``, so no Galaxy server is asked, and ``requirements.yml`` lists what a collection needs
+    as well: ``community.library_inventory_filtering_v1`` 1.1.5 is new there, and was fetched from Galaxy without being
+    named.
+  - >-
+    ``scripts/check_pins.py`` refuses a collection that does not come from GitHub, and ``scripts/upgrade_pins.py`` finds
+    the newest releases by the tags of the repositories.

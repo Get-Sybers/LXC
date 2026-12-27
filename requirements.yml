@@ -3,18 +3,19 @@
 # dependency appears here pinned to one exact X.Y.Z inside its bound, and nothing
 # else in the tree carries a version literal. `scripts/upgrade_pins.py` raises
 # these to the highest release still inside the galaxy.yml bound.
+#
+# Every collection comes from its own GitHub repository, at the tag of a release,
+# and none from Ansible Galaxy. What a collection needs is listed as well: the
+# install runs with --offline, asks no Galaxy server, and names what is missing.
 collections:
-  - name: community.proxmox
+  - name: https://github.com/ansible-collections/community.proxmox.git
+    type: git
     version: "2.1.0"
-    source: https://galaxy.ansible.com
-  - name: onepassword.connect
-    version: "2.4.0"
-    source: https://galaxy.ansible.com
+  - name: https://github.com/1Password/ansible-onepasswordconnect-collection.git
+    type: git
+    version: "v2.4.0"
   # get_sybers.cluster owns the Proxmox-cluster tier and the single proxmox_config
-  # master this collection's inventory projects from. It is first-party and
-  # consumed from its git repository (not Galaxy), so it is imported here rather
-  # than declared in galaxy.yml — a galaxy.yml dependency resolves from a Galaxy
-  # server, which a git-only collection cannot satisfy. The repository is
+  # master this collection's inventory projects from. The repository is
   # `proxmaxxing`; the collection it builds is get_sybers.cluster. Pinned to the
   # commit that allows ansible.posix 2 and community.general 14, which v0.1.0 does
   # not (standards §13: a full commit SHA is a valid exact pin). It moves to a
@@ -30,12 +31,17 @@ collections:
   # community.general.chroot. None is a galaxy.yml dependency, so check_pins
   # reports them as tolerated test-only pins; upgrade_pins raises each within
   # its own major.
-  - name: community.docker
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
     version: "5.4.2"
-    source: https://galaxy.ansible.com
-  - name: ansible.posix
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
     version: "2.2.2"
-    source: https://galaxy.ansible.com
-  - name: community.general
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
     version: "14.1.0"
-    source: https://galaxy.ansible.com
+  # A dependency of community.docker and community.general. The collection's own name
+  # ends in `_v1`.
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: "1.1.5"

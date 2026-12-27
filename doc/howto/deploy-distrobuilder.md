@@ -31,7 +31,7 @@ and from then on every image is one run of the build play.
 - Room on the rootfs storage: the CT's rootfs is `32` GB by default, because a build unpacks a whole distribution into the cache and
   packs it again.
 - An admin PVE API credential in the environment (`PROXMOX_TOKEN_ID` + `PROXMOX_TOKEN_SECRET`, or `PROXMOX_PASSWORD`).
-- The collection installed where the plays run: `ansible-galaxy collection install -r requirements.yml` (the plays run **on the node**,
+- The collection installed where the plays run: `ansible-galaxy collection install --offline -r requirements.yml` (the plays run **on the node**,
   as root).
 
 ## Step 1 — Name the image definitions

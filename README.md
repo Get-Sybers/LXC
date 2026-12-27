@@ -13,13 +13,9 @@ Licence: `AGPL-3.0-only` (see [`LICENSE`](LICENSE), declared in [`galaxy.yml`](g
 
 ## Install
 
-This collection is not on Ansible Galaxy. Install it from this repository, which carries the `galaxy.yml` manifest at its root:
-
-```sh
-ansible-galaxy collection install git+https://github.com/Get-Sybers/LXC.git
-```
-
-Consumers pin an exact version in their own `requirements.yml` as a git source:
+Everything comes from GitHub: this collection is not on Ansible Galaxy, and nothing it needs has to come from there. Name it in
+your own `requirements.yml` as a git source, beside the entries for `community.proxmox` and `onepassword.connect` in this
+repository's [`requirements.yml`](requirements.yml):
 
 ```yaml
 ---
@@ -29,8 +25,14 @@ collections:
     version: v0.1.0
 ```
 
-This collection's own runtime dependencies are pinned in
-[`requirements.yml`](requirements.yml); the `galaxy.yml` bounds are what [`scripts/upgrade_pins.py`](scripts/upgrade_pins.py) raises within.
+```sh
+ansible-galaxy collection install --offline -r requirements.yml
+```
+
+`--offline` asks no Galaxy server, and names a collection that is needed and not listed.
+
+[`requirements.yml`](requirements.yml) pins what this repository itself runs with; the `galaxy.yml` bounds are what
+[`scripts/upgrade_pins.py`](scripts/upgrade_pins.py) raises within.
 
 ## Contents
 

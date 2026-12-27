@@ -1,10 +1,10 @@
 """ansible-standards §13 `upgrade`: raise every requirements.yml pin to the
 highest release its bound allows, editing the file in place and keeping its
 comments.
-- Galaxy collections: versions come from the Galaxy v3 API; the ceiling is
-    the galaxy.yml bound for that dependency, or ">=current,<next-major" when
-    galaxy.yml does not list it (test-only collections).
-- git collections: the newest tag (same v-prefix style, same major).
+Every collection comes from its GitHub repository, so its releases are the
+repository's tags. The ceiling is the galaxy.yml bound for that dependency, or
+">=current,<next-major" when galaxy.yml does not list it (test-only collections).
+A pin that is a commit SHA is left alone.
 Exit 0 whether or not anything changed; the caller diffs the file. Run
 `scripts/check_pins.py` (or `make conform`) afterwards.
 Usage: scripts/upgrade_pins.py [--root DIR] [--dry-run]
@@ -13,17 +13,16 @@ Needs: pyyaml, packaging.
 """
 from __future__ import annotations
 import argparse
-import json
 import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.version import InvalidVersion, Version
-GALAXY = "https://galaxy.ansible.com"
+from packaging.version import Version
+
+from check_pins import git_fqcn, git_url
 TAG = re.compile(r"^(v?)(\d+\.\d+\.\d+)$")
 
 
@@ -33,32 +32,11 @@ def load(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def galaxy_versions(fqcn: str, server: str) -> list[Version]:
-    ns, name = fqcn.split(".", 1)
-    url = f"{server.rstrip('/')}/api/v3/plugin/ansible/content/published/collections/index/{ns}/{name}/versions/?limit=100"
-    found: list[Version] = []
-    while url:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            page = json.load(resp)
-        for item in page.get("data", []):
-            try:
-                found.append(Version(item["version"]))
-            except (InvalidVersion, KeyError):
-                continue
-        nxt = (page.get("links") or {}).get("next")
-        url = f"{server.rstrip('/')}{nxt}" if nxt and nxt.startswith("/") else nxt
-    return found
-
-
-def git_tags(url: str) -> list[tuple[str, Version]]:
+def releases(url: str, prefix: str) -> list[Version]:
+    """The versions that a repository has a tag for, written the way the present pin is."""
     out = subprocess.run(["git", "ls-remote", "--tags", "--refs", url], capture_output=True, text=True, check=True)
-    tags: list[tuple[str, Version]] = []
-    for line in out.stdout.splitlines():
-        ref = line.split("\t", 1)[1].removeprefix("refs/tags/")
-        m = TAG.match(ref)
-        if m:
-            tags.append((ref, Version(m.group(2))))
-    return tags
+    refs = (line.split("\t", 1)[1].removeprefix("refs/tags/") for line in out.stdout.splitlines())
+    return [Version(m.group(2)) for m in map(TAG.match, refs) if m and m.group(1) == prefix]
 
 
 def best(versions: list[Version], spec: SpecifierSet) -> Version | None:
@@ -88,15 +66,16 @@ def rewrite(path: Path, updates: dict[str, str]) -> None:
 
 def self_test() -> int:
     """The parts that need no network: which release is picked, and what a rewrite leaves alone."""
-    before = ("---\n# a comment that stays\ncollections:\n  - name: a.one\n    version: \"1.2.0\"\n    source: https://galaxy.ansible.com\n"
-              "  - name: a.two\n    version: '3.0.1'\n  - name: https://example.org/three.git\n    type: git\n    version: v0.1.0  \n"
-              "  - name: a.four\n    version: \"9.9.9\"\n")
+    one, two, three, four = (f"https://github.com/a/{name}.git" for name in ("a.one", "a.two", "three", "a.four"))
+    before = (f"---\n# a comment that stays\ncollections:\n  - name: {one}\n    type: git\n    version: \"1.2.0\"\n"
+              f"  - name: {two}\n    type: git\n    version: '3.0.1'\n  - name: {three}\n    type: git\n    version: v0.1.0  \n"
+              f"  - name: {four}\n    type: git\n    version: \"9.9.9\"\n")
     after = (before.replace('"1.2.0"', '"1.4.2"').replace("'3.0.1'", "'3.2.0'").replace("version: v0.1.0  \n", "version: v0.3.0\n"))
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "requirements.yml"
         path.write_text(before, encoding="utf-8")
-        rewrite(path, {"a.one": "1.4.2", "a.two": "3.2.0", "https://example.org/three.git": "v0.3.0"})
+        rewrite(path, {one: "1.4.2", two: "3.2.0", three: "v0.3.0"})
         got = path.read_text(encoding="utf-8")
     if got != after:
         print(f"BAD rewrite:\n{got}")
@@ -134,31 +113,19 @@ def main() -> int:
             continue
         name = str(entry["name"])
         current_text = str(entry["version"])
-        kind = entry.get("type") or ("git" if name.endswith(".git") or "://" in name else "galaxy")
-        if kind == "git":
-            m = TAG.match(current_text)
-            if not m:
-                print(f"upgrade_pins: {name}: '{current_text}' is not a tag; left alone", file=sys.stderr)
-                continue
-            prefix, current = m.group(1), Version(m.group(2))
-            versions = [v for ref, v in git_tags(name[4:] if name.startswith("git+") else name) if ref.startswith(prefix)]
-            candidate = best(versions, same_major(current))
-            if candidate and candidate > current:
-                updates[name] = f"{prefix}{candidate}"
+        m = TAG.match(current_text)
+        if not m:
+            print(f"upgrade_pins: {name}: '{current_text}' is not a tag; left alone", file=sys.stderr)
             continue
+        prefix, current, fqcn = m.group(1), Version(m.group(2)), git_fqcn(name)
         try:
-            current = Version(current_text)
-        except InvalidVersion:
-            print(f"upgrade_pins: {name}: '{current_text}' is not a version; left alone", file=sys.stderr)
-            continue
-        try:
-            spec = SpecifierSet(bounds[name]) if name in bounds else same_major(current)
+            spec = SpecifierSet(bounds[fqcn]) if fqcn in bounds else same_major(current)
         except InvalidSpecifier:
-            print(f"upgrade_pins: {name}: galaxy.yml bound '{bounds[name]}' invalid; left alone", file=sys.stderr)
+            print(f"upgrade_pins: {name}: galaxy.yml bound '{bounds[fqcn]}' invalid; left alone", file=sys.stderr)
             continue
-        candidate = best(galaxy_versions(name, str(entry.get("source") or GALAXY)), spec)
+        candidate = best(releases(git_url(name), prefix), spec)
         if candidate and candidate > current:
-            updates[name] = str(candidate)
+            updates[name] = f"{prefix}{candidate}"
     if not updates:
         print("upgrade_pins: everything is at the ceiling")
         return 0

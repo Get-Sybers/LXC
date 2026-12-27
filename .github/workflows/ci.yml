@@ -143,12 +143,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ansible/collections
-          key: galaxy-${{ runner.os }}-${{ hashFiles('requirements.yml') }}
+          key: collections-${{ runner.os }}-${{ hashFiles('requirements.yml') }}
       - name: Install pinned collections (requirements.yml)
-        # --no-cache: ansible-galaxy asks a busy Galaxy (429, 502, 520) again, but
-        # with its response cache on it finds the empty entry its first try left
-        # behind, and fails with "Missing expected 'results' in ansible-galaxy cache".
-        run: ansible-galaxy collection install --no-cache -r requirements.yml
+        # --offline: they come from GitHub. No Galaxy server is asked, and one that is
+        # needed and not listed fails by its name.
+        run: ansible-galaxy collection install --offline -r requirements.yml
       - name: ansible-lint --profile production
         run: ansible-lint --profile production
       - name: Pin discipline (§2/§13)
@@ -209,12 +208,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ansible/collections
-          key: galaxy-${{ runner.os }}-${{ hashFiles('requirements.yml') }}
+          key: collections-${{ runner.os }}-${{ hashFiles('requirements.yml') }}
       - name: Install pinned collections (requirements.yml)
-        # --no-cache: ansible-galaxy asks a busy Galaxy (429, 502, 520) again, but
-        # with its response cache on it finds the empty entry its first try left
-        # behind, and fails with "Missing expected 'results' in ansible-galaxy cache".
-        run: ansible-galaxy collection install --no-cache -r requirements.yml
+        # --offline: they come from GitHub. No Galaxy server is asked, and one that is
+        # needed and not listed fails by its name.
+        run: ansible-galaxy collection install --offline -r requirements.yml
       - name: Molecule (converge, idempotence, verify, negative)
         env:
           LANE: ${{ matrix.lane }}
@@ -253,7 +251,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q zstd
           python3 -m venv build/venv
           build/venv/bin/pip install --quiet "ansible-core==$ANSIBLE_CORE_PIN"
-          build/venv/bin/ansible-galaxy collection install --no-cache -r requirements.yml -p build/collections
+          build/venv/bin/ansible-galaxy collection install --offline -r requirements.yml -p build/collections
           mkdir -p build/collections/ansible_collections/get_sybers
           ln -s "$PWD" build/collections/ansible_collections/get_sybers/lxc
       - name: Bake ${{ matrix.template }} and publish nothing
