@@ -1,15 +1,23 @@
 ---
 # Nightly external link check. Broken links open or update one "Link checker
-# report" issue. Relative links are checked on every pull request by CI.
+# report" issue. Relative links are checked on every pull request by CI. One that
+# changes this file runs the check as well, and opens nothing.
 name: Links
 on:
   schedule:
     - cron: "55 17 * * *"
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/links.yml
 permissions: {}
 jobs:
   links:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-links.yml@v0.8.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-links.yml@v0.9.0
     permissions:
       contents: read
       issues: write # open / update the "Link checker report" issue
+    with:
+      report: ${{ github.event_name != 'pull_request' }}

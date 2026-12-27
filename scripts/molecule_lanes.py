@@ -135,6 +135,7 @@ GATE = (
     (".github/workflows/release.yml", "release"),
     (".github/workflows/version-gate.yml", "lxc-template-pin"),
     (".github/workflows/update.yml", "update"),
+    (".github/workflows/links.yml", "links"),
     (".github/workflows/scorecard.yml", "scorecard"),
     ("scripts/upgrade_pins.py", "update"),
 )
@@ -451,7 +452,8 @@ def self_test() -> int:
         ("playbooks/sync-x.yml", TESTED, alone, []),                      # a play a scenario runs
         ("inventory/example/group_vars/all/x.yml", TESTED, alone, []),    # configuration a scenario loads
         ("playbooks/deploy-old.yml", REMOVED, [], []),
-        (".github/workflows/links.yml", UNTESTED, [], []),
+        (".github/workflows/links.yml", BY_GATE, [], []),
+        (".github/workflows/no-such-workflow.yml", UNTESTED, [], []),
         (".github/rulesets/main.json", UNTESTED, [], []),
         ("inventory/example/hosts.yml", UNTESTED, [], []),
         ("scripts/new_tool.py", NO_RULE, [], []),
