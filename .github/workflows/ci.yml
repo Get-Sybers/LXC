@@ -51,7 +51,7 @@ env:
   # template build share (docs/04 §9); the hook versions live in
   # .pre-commit-config.yaml.
   ANSIBLE_CORE_PIN: "2.22.1"
-  ANSIBLE_LINT_PIN: "26.9.0"
+  ANSIBLE_LINT_PIN: "26.11.1"
   # ansible-core imports DSA from cryptography, which warns about it on every command,
   # and no release leaves it out yet (ansible/ansible issue 88014, whose maintainers name
   # this filter). It hides that one message and no other.
@@ -60,7 +60,7 @@ env:
   MOLECULE_LANES: "4"
 jobs:
   lint:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-lint.yml@v0.8.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-lint.yml@v0.9.0
     permissions:
       contents: read
     with:
@@ -72,7 +72,7 @@ jobs:
       # ansible-lint runs once, in `ansible`, where the pinned collections are installed for it.
       skip-hooks: no-commit-to-branch,markdownlint-cli2,ansible-lint
   docs:
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-docs.yml@v0.8.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-docs.yml@v0.9.0
     permissions:
       contents: read
   boundary:
@@ -288,7 +288,7 @@ jobs:
   verdict:
     if: ${{ always() }}
     needs: [lint, docs, boundary, plan, ansible, molecule, bake]
-    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-all-green.yml@v0.8.0
+    uses: Get-Sybers/BalrogsGate/.github/workflows/reusable-all-green.yml@v0.9.0
     permissions:
       contents: none
     with:
