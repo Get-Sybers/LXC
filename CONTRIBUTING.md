@@ -8,8 +8,10 @@ green on the Version Gate (`lxc-template-pin`) and on `all_green`, merged into
 `main`.
 
 The branch ruleset (`.github/rulesets/main.json`) requires two status checks,
-the Version Gate's `lxc-template-pin` and CI's `all_green` (lint, ansible-lint,
-sanity, the Molecule lanes, the template builds); it dismisses stale reviews on
+the Version Gate's `lxc-template-pin` and CI's `all_green` (the lint and
+documentation checks that every repository takes from
+[BalrogsGate](https://github.com/Get-Sybers/BalrogsGate), ansible-lint, sanity, the
+Molecule lanes, the template builds); it dismisses stale reviews on
 push and asks an extra approval for commits not attributed to the pull
 request's author, and sets no approval count of its own. The files under
 `.github/rulesets/` take effect only once they are applied on GitHub. A third

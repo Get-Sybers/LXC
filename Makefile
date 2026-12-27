@@ -15,7 +15,7 @@ config: ## copy the configuration template into place (never overwrites)
 .PHONY: deps
 deps:
 	python3 -m pip install --quiet -r test-requirements.txt
-	ansible-galaxy collection install --no-cache -r requirements.yml
+	ansible-galaxy collection install --offline -r requirements.yml
 .PHONY: lint
 lint:
 	prek run --all-files --show-diff-on-failure

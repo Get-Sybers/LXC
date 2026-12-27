@@ -114,14 +114,17 @@ GATE = (
     (".yamllint", "lint"),
     (".editorconfig", "lint"),
     (".editorconfig-checker.json", "lint"),
-    (".markdownlint-cli2.yaml", "lint"),
+    (".markdownlint-cli2.yaml", "docs"),
+    ("lychee.toml", "docs"),
+    (".lycheeignore", "docs"),
+    (".sccignore", "lint"),
     (".gitleaks.toml", "lint"),
     (".gitleaksignore", "lint"),
     (".shellcheckrc", "lint"),
     (".pinact.yaml", "lint"),
     (".github/zizmor.yml", "lint"),
     (".github/dependabot.yml", "lint"),
-    ("scripts/check_lxc_boundary.py", "lint"),
+    ("scripts/check_lxc_boundary.py", "boundary"),
     (".ansible-lint", "ansible"),
     ("Makefile", "ansible"),
     ("tox-ansible.ini", "ansible"),
@@ -132,6 +135,7 @@ GATE = (
     (".github/workflows/release.yml", "release"),
     (".github/workflows/version-gate.yml", "lxc-template-pin"),
     (".github/workflows/update.yml", "update"),
+    (".github/workflows/links.yml", "links"),
     (".github/workflows/scorecard.yml", "scorecard"),
     ("scripts/upgrade_pins.py", "update"),
 )
@@ -153,8 +157,6 @@ NOT_RUN = (
     ("playbooks/", "a play that runs against a Proxmox node: its proof is the run on a live node"),
     ("inventory/", "the site configuration template: only the plays read it, on a node"),
     ("scripts/base_template_checksum.py", "reads a Proxmox node's signed index, so it runs on a node only"),
-    ("lychee.toml", "read only by the nightly Links workflow"),
-    (".lycheeignore", "read only by the nightly Links workflow"),
     ("tox.ini", "a local shortcut to the lint hooks, which CI calls itself"),
 )
 
@@ -450,7 +452,8 @@ def self_test() -> int:
         ("playbooks/sync-x.yml", TESTED, alone, []),                      # a play a scenario runs
         ("inventory/example/group_vars/all/x.yml", TESTED, alone, []),    # configuration a scenario loads
         ("playbooks/deploy-old.yml", REMOVED, [], []),
-        (".github/workflows/links.yml", UNTESTED, [], []),
+        (".github/workflows/links.yml", BY_GATE, [], []),
+        (".github/workflows/no-such-workflow.yml", UNTESTED, [], []),
         (".github/rulesets/main.json", UNTESTED, [], []),
         ("inventory/example/hosts.yml", UNTESTED, [], []),
         ("scripts/new_tool.py", NO_RULE, [], []),
