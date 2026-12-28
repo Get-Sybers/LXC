@@ -17,6 +17,7 @@ Needs: pyyaml, packaging (pinned in .pre-commit-config.yaml).
 """
 from __future__ import annotations
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -28,7 +29,6 @@ from packaging.version import InvalidVersion, Version
 SHA = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")
 NOTED = re.compile(r"^\s+version:\s*[\"']?([0-9a-f]{40,64})[\"']?[ \t]+#[ \t]*(v?\d+\.\d+\.\d+)[ \t]*$", re.MULTILINE)
 GITHUB = re.compile(r"^(git\+)?https://github\.com/[\w.-]+/[\w.-]+\.git(#/[\w./-]*)?$")
-LISTS = ("test-requirements", "scripts/requirements", "container/requirements-runtime")
 PACKAGE = re.compile(r"^([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?==([^\s;]+)")
 # The collections whose repository has another name.
 NAMED = {
@@ -225,12 +225,19 @@ def entries(path: Path) -> dict[str, tuple[str, bool]]:
     return found
 
 
+def short_lists(root: Path) -> list[Path]:
+    """Every requirements*.in of the repository. What tools keep in hidden folders is not its own."""
+    found: list[Path] = []
+    for folder, folders, files in os.walk(root):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        found += [Path(folder) / name for name in files if "requirements" in name and name.endswith(".in")]
+    return sorted(found)
+
+
 def check_lists(root: Path) -> None:
     """A list that gets installed has a checksum to every package, and says what the short list beside it asks for."""
-    for name in LISTS:
-        short, full = root / f"{name}.in", root / f"{name}.txt"
-        if not short.is_file():
-            continue
+    for short in short_lists(root):
+        full, name = short.with_suffix(".txt"), short.relative_to(root).with_suffix("").as_posix()
         have = entries(full) if full.is_file() else {}
         for package, (_, checked) in have.items():
             if not checked:

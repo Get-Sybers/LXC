@@ -175,7 +175,8 @@ argument_specs:
         required: false
         description: >-
           The signed apt repositories added for the build (nodesource, grafana):
-          each key_url, uri, suite, components. The Microsoft .NET feed is added
+          each key_url, key_fingerprint, uri, suite, components. The file at key_url
+          holds the key of that fingerprint and no other. The Microsoft .NET feed is added
           separately via lxc_ghost9_microsoft_prod_deb_url.
       lxc_ghost9_bake_packages:
         type: list
