@@ -129,6 +129,8 @@ GATE = (
     ("Makefile", "ansible"),
     ("tox-ansible.ini", "ansible"),
     ("requirements.txt", "ansible"),
+    ("test-requirements.in", "ansible"),
+    ("scripts/requirements.in", "ansible"),
     ("changelogs/config.yaml", "ansible"),
     ("changelogs/changelog.yaml", "ansible"),
     ("scripts/check_pins.py", "ansible"),
@@ -138,6 +140,7 @@ GATE = (
     (".github/workflows/links.yml", "links"),
     (".github/workflows/scorecard.yml", "scorecard"),
     ("scripts/upgrade_pins.py", "update"),
+    ("scripts/requirements.txt", "update"),
 )
 # Nothing runs these: what they say takes effect in git, on GitHub or, for the
 # last one, on bestpractices.dev.

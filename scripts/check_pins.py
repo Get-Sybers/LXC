@@ -2,13 +2,16 @@
 Fails (exit 1) unless:
 - every requirements.yml collection comes from its GitHub repository (type:
     git), never from Ansible Galaxy;
-- every one of them points at a release tag or a full commit SHA, never a
-    branch or a range; with --resolve-git the ref is checked with `git ls-remote`;
-- every galaxy.yml dependency has such an entry, and its tag lies inside the
+- every one of them is pinned to a full commit SHA, with its release as a comment
+    (`version: <commit> # 1.2.3`), never to a tag, a branch or a range: those can be
+    moved; with --resolve-git its repository is asked whether that release is that commit;
+- every galaxy.yml dependency has such an entry, and its release lies inside the
     galaxy.yml bound (the collection's name is read from the repository's);
 - meta/runtime.yml declares one requires_ansible floor, and every role's
     meta/main.yml min_ansible_version agrees with it;
-- no role meta/main.yml dependency carries its own version literal.
+- no role meta/main.yml dependency carries its own version literal;
+- every list of Python packages has their checksums, and says what the short
+    list (.in) that it is compiled from asks for.
 Usage: scripts/check_pins.py [--resolve-git] [--root DIR]
 Needs: pyyaml, packaging (pinned in .pre-commit-config.yaml).
 """
@@ -22,9 +25,11 @@ from pathlib import Path
 import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
-TAG = re.compile(r"^v?\d+\.\d+\.\d+$")
 SHA = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")
+NOTED = re.compile(r"^\s+version:\s*[\"']?([0-9a-f]{40,64})[\"']?[ \t]+#[ \t]*(v?\d+\.\d+\.\d+)[ \t]*$", re.MULTILINE)
 GITHUB = re.compile(r"^(git\+)?https://github\.com/[\w.-]+/[\w.-]+\.git(#/[\w./-]*)?$")
+LISTS = ("test-requirements", "scripts/requirements", "container/requirements-runtime")
+PACKAGE = re.compile(r"^([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?==([^\s;]+)")
 # The collections whose repository has another name.
 NAMED = {
     "ansible-onepasswordconnect-collection": "onepassword.connect",
@@ -54,15 +59,22 @@ def floor_of(spec: SpecifierSet) -> Version | None:
     return min(floors) if floors else None
 
 
-def check_requirements(root: Path, resolve_git: bool) -> tuple[dict[str, str], set[str]]:
-    """Return ({fqcn: exact_version}, {fqcn pinned by commit SHA}).
+def releases_of(root: Path) -> dict[str, str]:
+    """The release that each commit of requirements.yml is, as the comment behind it says."""
+    path = root / "requirements.yml"
+    return dict(NOTED.findall(path.read_text(encoding="utf-8"))) if path.is_file() else {}
 
-    A tag is the version that the galaxy.yml bound is held to. A commit SHA names
-    none, so it only records that the collection is pinned.
+
+def check_requirements(root: Path, resolve_git: bool) -> tuple[dict[str, str], set[str]]:
+    """Return ({fqcn: release}, {fqcn at a commit that is no release}).
+
+    The release is what the galaxy.yml bound is held to. A commit without one, of a
+    collection that has not been released yet, only records that it is pinned.
     """
     req = load(root / "requirements.yml")
     pins: dict[str, str] = {}
     sha_pinned: set[str] = set()
+    releases = releases_of(root)
     collections = req.get("collections") or []
     if not isinstance(collections, list):
         err("requirements.yml: 'collections' must be a list")
@@ -82,16 +94,17 @@ def check_requirements(root: Path, resolve_git: bool) -> tuple[dict[str, str], s
             continue
         version = str(version)
         fqcn = git_fqcn(name)
-        if SHA.match(version):
+        if not SHA.match(version):
+            err(f"requirements.yml: {name} version '{version}' can be moved; pin the full commit, "
+                "with its release as a comment: version: <commit> # 1.2.3")
+        elif version in releases:
+            if resolve_git:
+                check_git_release(name, releases[version], version)
+            pins[fqcn] = releases[version].lstrip("v")
+        else:
             if resolve_git:
                 check_git_sha(name, version)
             sha_pinned.add(fqcn)
-        elif TAG.match(version):
-            if resolve_git:
-                check_git_tag(name, version)
-            pins[fqcn] = version.lstrip("v")
-        else:
-            err(f"requirements.yml: {name} version '{version}' is a branch or range; pin a tag or commit SHA")
     return pins, sha_pinned
 
 
@@ -107,16 +120,18 @@ def git_fqcn(name: str) -> str:
     return NAMED.get(repository, repository)
 
 
-def check_git_tag(name: str, tag: str) -> None:
+def check_git_release(name: str, release: str, sha: str) -> None:
+    """An annotated tag is listed twice, and its commit comes second."""
     url = git_url(name)
     out = subprocess.run(
-        ["git", "ls-remote", "--tags", "--refs", url, f"refs/tags/{tag}"],
+        ["git", "ls-remote", url, f"refs/tags/{release}", f"refs/tags/{release}^{{}}"],
         capture_output=True,
         text=True,
         check=False,
     )
-    if out.returncode != 0 or not out.stdout.strip():
-        err(f"requirements.yml: tag {tag} not found at {url} ({out.stderr.strip() or 'no such ref'})")
+    there = out.stdout.splitlines()[-1].split("\t")[0] if out.stdout.strip() else "not there"
+    if there != sha:
+        err(f"requirements.yml: release {release} of {url} is {there}, and not {sha} {out.stderr.strip()}".rstrip())
 
 
 def check_git_sha(name: str, sha: str) -> None:
@@ -200,6 +215,31 @@ def check_runtime_and_roles(root: Path) -> None:
                 err(f"{meta}: dependency {dep.get('role') or dep.get('name')} carries a version literal; pin in requirements.yml (§2)")
 
 
+def entries(path: Path) -> dict[str, tuple[str, bool]]:
+    """Every package of a list: its version, and whether a checksum stands with it."""
+    found: dict[str, tuple[str, bool]] = {}
+    for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines():
+        m = PACKAGE.match(line)
+        if m:
+            found[m.group(1).lower().replace("_", "-")] = (m.group(2), "--hash=sha256:" in line)
+    return found
+
+
+def check_lists(root: Path) -> None:
+    """A list that gets installed has a checksum to every package, and says what the short list beside it asks for."""
+    for name in LISTS:
+        short, full = root / f"{name}.in", root / f"{name}.txt"
+        if not short.is_file():
+            continue
+        have = entries(full) if full.is_file() else {}
+        for package, (_, checked) in have.items():
+            if not checked:
+                err(f"{name}.txt: {package} has no checksum")
+        for package, (version, _) in entries(short).items():
+            if package not in have or have[package][0] != version:
+                err(f"{name}.txt: {package} {version} of {name}.in is not in it; compile it with the command at its top")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--resolve-git", action="store_true", help="verify git refs with git ls-remote / fetch")
@@ -209,6 +249,7 @@ def main() -> int:
     pins, sha_pinned = check_requirements(root, args.resolve_git)
     check_galaxy(root, pins, sha_pinned)
     check_runtime_and_roles(root)
+    check_lists(root)
     if errors:
         print(f"check_pins: FAIL ({len(errors)} problem(s))", file=sys.stderr)
         return 1

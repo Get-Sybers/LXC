@@ -13,7 +13,7 @@ lxc_ghost9_hostname: ghost9
 # every change to the image; the service version below is the GHOSTS version the
 # image carries. lxc_guest fetches the template into the node's cache by the
 # checksum the inventory pins; an empty checksum is refused.
-lxc_ghost9_template_version: "0.1.5"
+lxc_ghost9_template_version: "0.1.6"
 lxc_ghost9_template_name: "ghost9"
 lxc_ghost9_template_file: >-
   debian-13-ghost9_{{ lxc_ghost9_template_version }}_{{ lxc_ghost9_arch }}.tar.zst
@@ -70,6 +70,7 @@ lxc_ghost9_n8n_version: "1.112.6"
 # the exact signing key Debian 13's sqv verification needs); NodeSource and
 # Grafana are added signed-by their keys.
 lxc_ghost9_microsoft_prod_deb_url: https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb
+lxc_ghost9_microsoft_prod_deb_checksum: sha256:d0c2f69250c6ce0d4c6220b142f999d039a3c560af7f980b943687d106ca8e38
 lxc_ghost9_apt_repos:
   nodesource:
     key_url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
@@ -142,6 +143,7 @@ lxc_ghost9_ollama_url: >-
 lxc_ghost9_ollama_checksum: ""
 lxc_ghost9_ollama_model: "gemma4:31b"
 lxc_ghost9_ollama_model_archive: ""
+lxc_ghost9_ollama_model_checksum: ""
 lxc_ghost9_ollama_host: "127.0.0.1"
 lxc_ghost9_ollama_port: 11434
 lxc_ghost9_ollama_user: ollama

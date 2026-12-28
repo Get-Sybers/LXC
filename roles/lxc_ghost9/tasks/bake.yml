@@ -17,6 +17,7 @@
   ansible.builtin.get_url:
     url: "{{ lxc_ghost9_microsoft_prod_deb_url }}"
     dest: /var/tmp/packages-microsoft-prod.deb
+    checksum: "{{ lxc_ghost9_microsoft_prod_deb_checksum }}"
     owner: root
     group: root
     mode: "0644"
