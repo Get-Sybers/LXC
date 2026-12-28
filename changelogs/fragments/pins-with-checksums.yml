@@ -1,0 +1,9 @@
+---
+security:
+  - requirements.yml - every collection is pinned to the full commit of a release, which stands behind it as a comment, and no
+    longer to a tag. ``scripts/check_pins.py`` refuses a tag, and ``scripts/upgrade_pins.py`` raises the commit.
+  - CI and ``make deps`` install Python packages with their checksums, those that come along included.
+  - lxc_ghost9 - takes the keys of NodeSource and Grafana only with the fingerprints in ``lxc_ghost9_apt_repos``, checks the
+    package that adds Microsoft's feed against ``lxc_ghost9_microsoft_prod_deb_checksum``, and the model
+    archive against ``lxc_ghost9_ollama_model_checksum`` where one is given. Release and deploy ``ghost9`` 0.1.6.
+  - lxc_onepassword_connect - checks each layer of the image against the checksum that is its name.

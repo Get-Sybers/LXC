@@ -19,6 +19,7 @@ on:
     paths:
       - .github/workflows/update.yml
       - scripts/upgrade_pins.py
+      - scripts/requirements.txt
 permissions:
   contents: none
 jobs:
@@ -29,7 +30,7 @@ jobs:
     with:
       command: |
         set -e
-        python3 -m pip install --user pyyaml==6.0.3 packaging==26.3
+        python3 -m pip install --user --require-hashes -r scripts/requirements.txt
         python3 scripts/upgrade_pins.py --self-test
         python3 scripts/upgrade_pins.py
       files: requirements.yml

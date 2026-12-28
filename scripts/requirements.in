@@ -1,0 +1,6 @@
+--only-binary :all:
+# What the weekly raise and tox's hooks need. What gets installed is requirements.txt, compiled
+# from this file with the command at its top.
+packaging==26.3
+prek==0.5.5
+pyyaml==6.0.3

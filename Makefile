@@ -14,7 +14,7 @@ config: ## copy the configuration template into place (never overwrites)
 	@echo "config: edit inventory/hosts.yml and inventory/group_vars/all/*.yml — replace every CHANGE-ME"
 .PHONY: deps
 deps:
-	python3 -m pip install --quiet -r test-requirements.txt
+	python3 -m pip install --quiet --require-hashes -r test-requirements.txt
 	ansible-galaxy collection install --offline -r requirements.yml
 .PHONY: lint
 lint:
