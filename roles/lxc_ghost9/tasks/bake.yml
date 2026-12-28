@@ -53,11 +53,11 @@
 # whatever the signed-by file holds.
 - name: "bake | Each file holds the signing key of its repository and no other"
   ansible.builtin.assert:
-    that: __lxc_ghost9_primaries == [item['item']['value']['key_fingerprint'] | upper]
+    that: __lxc_ghost9_primaries == [item['item']['value']['fingerprint'] | upper]
     fail_msg: >-
       {{ item['item']['value']['key_url'] }} carries the primary key(s)
       {{ __lxc_ghost9_primaries | join(', ') | default('none', true) }}, not exactly
-      {{ item['item']['value']['key_fingerprint'] }}. If the vendor rotated its key, pin the new one in
+      {{ item['item']['value']['fingerprint'] }}. If the vendor rotated its key, pin the new one in
       lxc_ghost9_apt_repos.
     quiet: true
   vars:
