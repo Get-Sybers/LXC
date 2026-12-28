@@ -1,0 +1,15 @@
+--only-binary :all:
+# The toolchain that CI, `make deps` and the scenarios run with. What gets installed is
+# test-requirements.txt, compiled from this file with the command at its top.
+ansible-core==2.22.1
+ansible-lint==26.11.1
+tox==4.68.4
+tox-ansible==26.11.1
+molecule==26.12.0
+molecule-plugins[docker]==26.11.0
+pytest==9.2.0
+pytest-ansible==26.11.0
+pytest-xdist==3.9.0
+antsibull-changelog==0.38.0
+# From 51 on it warns of DSA, which ansible-core imports.
+cryptography<51

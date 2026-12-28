@@ -18,6 +18,8 @@
   ansible.builtin.get_url:
     url: "{{ __lxc_onepassword_connect_blob.location }}"
     dest: "{{ __lxc_onepassword_connect_root }}/{{ __lxc_onepassword_connect_layer | replace(':', '_') }}.tar.gz"
+    # A layer is named by its own checksum.
+    checksum: "{{ __lxc_onepassword_connect_layer }}"
     mode: "0600"
   changed_when: false
 - name: "fetch_layer | Unpack the layer into the staging rootfs"

@@ -60,6 +60,7 @@ build_ignore:
   - .lycheeignore
   - tox.ini
   - tox-ansible.ini
+  - test-requirements.in
   - test-requirements.txt
   - tests
   - extensions
