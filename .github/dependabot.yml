@@ -37,6 +37,11 @@ updates:
       timezone: Australia/Adelaide
     cooldown:
       default-days: 7
+    ignore:
+      # From 51 on it warns of DSA, which ansible-core imports.
+      - dependency-name: cryptography
+        versions:
+          - ">=51"
     groups:
       python:
         patterns: ["*"]
