@@ -1,19 +1,20 @@
 ---
 # ansible-standards §13: the single source of pinned versions. Every galaxy.yml
-# dependency appears here pinned to one exact X.Y.Z inside its bound, and nothing
+# dependency appears here pinned to one release inside its bound, and nothing
 # else in the tree carries a version literal. `scripts/upgrade_pins.py` raises
 # these to the highest release still inside the galaxy.yml bound.
 #
-# Every collection comes from its own GitHub repository, at the tag of a release,
-# and none from Ansible Galaxy. What a collection needs is listed as well: the
+# Every collection comes from its own GitHub repository, at the full commit of a
+# release, which stands behind it as a comment: a tag can be moved, a commit
+# cannot. None comes from Ansible Galaxy. What a collection needs is listed as well: the
 # install runs with --offline, asks no Galaxy server, and names what is missing.
 collections:
   - name: https://github.com/ansible-collections/community.proxmox.git
     type: git
-    version: "2.1.0"
+    version: db51fb20d0188635f8a411e28acbdf87d08d0def # 2.1.0
   - name: https://github.com/1Password/ansible-onepasswordconnect-collection.git
     type: git
-    version: "v2.4.0"
+    version: d6be8aef45e224554f73422cecf71dc231edee82 # v2.4.0
   # get_sybers.cluster owns the Proxmox-cluster tier and the single proxmox_config
   # master this collection's inventory projects from. The repository is
   # `proxmaxxing`; the collection it builds is get_sybers.cluster. Pinned to the
@@ -33,15 +34,15 @@ collections:
   # its own major.
   - name: https://github.com/ansible-collections/community.docker.git
     type: git
-    version: "5.4.2"
+    version: ade613b433b4511d918141ad926b88b5c623a207 # 5.4.2
   - name: https://github.com/ansible-collections/ansible.posix.git
     type: git
-    version: "2.2.2"
+    version: e98d9a0756458be1ac710988498000973889075c # 2.2.2
   - name: https://github.com/ansible-collections/community.general.git
     type: git
-    version: "14.1.0"
+    version: cc761228a823927e5e9e85a6d8b0683aa0269ddd # 14.1.0
   # A dependency of community.docker and community.general. The collection's own name
   # ends in `_v1`.
   - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
     type: git
-    version: "1.1.5"
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f # 1.1.5

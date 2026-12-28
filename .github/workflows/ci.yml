@@ -47,15 +47,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 env:
-  # The toolchain pins the collection gate, every molecule lane and every
-  # template build share (docs/04 §9); the hook versions live in
-  # .pre-commit-config.yaml.
-  ANSIBLE_CORE_PIN: "2.22.1"
-  ANSIBLE_LINT_PIN: "26.11.1"
-  # ansible-core imports DSA from cryptography, which warns about it on every command,
-  # and no release leaves it out yet (ansible/ansible issue 88014, whose maintainers name
-  # this filter). It hides that one message and no other.
-  PYTHONWARNINGS: "ignore:DSA is deprecated:UserWarning"
   # How many molecule lanes a change fans out over at most.
   MOLECULE_LANES: "4"
 jobs:
@@ -137,7 +128,7 @@ jobs:
           cache-dependency-path: test-requirements.txt
       - name: Install toolchain
         run: |
-          python3 -m pip install --user -r test-requirements.txt "ansible-core==$ANSIBLE_CORE_PIN" "ansible-lint==$ANSIBLE_LINT_PIN"
+          python3 -m pip install --user --require-hashes -r test-requirements.txt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Cache the pinned collections
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -152,6 +143,9 @@ jobs:
         run: ansible-lint --profile production
       - name: Pin discipline (§2/§13)
         run: python3 scripts/check_pins.py --resolve-git
+      - name: The lint environment of tox.ini installs from its list
+        # Its hooks are not run again here: the lint job runs them.
+        run: tox run -e lint --notest
       - name: Cache ansible-test's environments
         # The exact interpreter is part of the key. ansible-test's sanity venv
         # (~/.ansible/test/venv/sanity/3.13/<hash>/) links the Python it was
@@ -167,7 +161,7 @@ jobs:
           path: |
             ~/.ansible/test
             .tox
-          key: sanity-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ env.ANSIBLE_CORE_PIN }}-${{ hashFiles('test-requirements.txt', 'tox-ansible.ini') }}
+          key: sanity-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('test-requirements.txt', 'tox-ansible.ini') }}
       - name: Sanity (ansible-test via tox-ansible)
         run: make sanity
       - name: Changelog lint
@@ -202,7 +196,7 @@ jobs:
           cache-dependency-path: test-requirements.txt
       - name: Install toolchain
         run: |
-          python3 -m pip install --user -r test-requirements.txt "ansible-core==$ANSIBLE_CORE_PIN"
+          python3 -m pip install --user --require-hashes -r test-requirements.txt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Cache the pinned collections
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -250,7 +244,7 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q zstd
           python3 -m venv build/venv
-          build/venv/bin/pip install --quiet "ansible-core==$ANSIBLE_CORE_PIN"
+          build/venv/bin/pip install --quiet --require-hashes -r test-requirements.txt
           build/venv/bin/ansible-galaxy collection install --offline -r requirements.yml -p build/collections
           mkdir -p build/collections/ansible_collections/get_sybers
           ln -s "$PWD" build/collections/ansible_collections/get_sybers/lxc
@@ -258,7 +252,7 @@ jobs:
         env:
           TEMPLATE: ${{ matrix.template }}
         run: |
-          sudo env "ANSIBLE_COLLECTIONS_PATH=$PWD/build/collections" "PYTHONWARNINGS=$PYTHONWARNINGS" \
+          sudo env "ANSIBLE_COLLECTIONS_PATH=$PWD/build/collections" \
             build/venv/bin/ansible-playbook playbooks/bake-template.yml \
             -e "lxc_template_dir=$PWD/templates/$TEMPLATE" -e "lxc_template_workdir=$PWD/build/$TEMPLATE" \
             -e "lxc_template_depcache_dir=$PWD/build/$TEMPLATE/depcache"

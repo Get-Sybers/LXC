@@ -354,6 +354,7 @@
       ansible.builtin.get_url:
         url: "{{ lxc_ghost9_ollama_model_archive }}"
         dest: /var/tmp/ollama-model.tar.zst
+        checksum: "{{ lxc_ghost9_ollama_model_checksum | default(omit, true) }}"
         owner: root
         group: root
         mode: "0644"

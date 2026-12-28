@@ -17,6 +17,7 @@
   ansible.builtin.get_url:
     url: "{{ lxc_ghost9_microsoft_prod_deb_url }}"
     dest: /var/tmp/packages-microsoft-prod.deb
+    checksum: "{{ lxc_ghost9_microsoft_prod_deb_checksum }}"
     owner: root
     group: root
     mode: "0644"
@@ -40,6 +41,31 @@
   loop: "{{ lxc_ghost9_apt_repos | dict2items }}"
   loop_control:
     label: "{{ item['key'] }}"
+- name: "bake | Read the fingerprints of the keys in each file"
+  ansible.builtin.command:
+    argv: [gpg, --batch, --with-colons, --show-keys, "/etc/apt/keyrings/ghost9-{{ item['key'] }}.asc"]
+  loop: "{{ lxc_ghost9_apt_repos | dict2items }}"
+  loop_control:
+    label: "{{ item['key'] }}"
+  register: __lxc_ghost9_keys
+  changed_when: false
+# Every primary key in the file, not "the pinned one is among them": apt trusts
+# whatever the signed-by file holds.
+- name: "bake | Each file holds the signing key of its repository and no other"
+  ansible.builtin.assert:
+    that: __lxc_ghost9_primaries == [item['item']['value']['fingerprint'] | upper]
+    fail_msg: >-
+      {{ item['item']['value']['key_url'] }} carries the primary key(s)
+      {{ __lxc_ghost9_primaries | join(', ') | default('none', true) }}, not exactly
+      {{ item['item']['value']['fingerprint'] }}. If the vendor rotated its key, pin the new one in
+      lxc_ghost9_apt_repos.
+    quiet: true
+  vars:
+    __lxc_ghost9_primaries: >-
+      {{ item['stdout'] | regex_findall('(?m)^pub:.*\n(?:(?!fpr:|pub:).*\n)*fpr:+([0-9A-Fa-f]+):') | map('upper') | list }}
+  loop: "{{ __lxc_ghost9_keys['results'] }}"
+  loop_control:
+    label: "{{ item['item']['key'] }}"
 - name: "bake | Dearmour each key"
   ansible.builtin.command:
     argv:
