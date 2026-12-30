@@ -142,6 +142,12 @@ argument_specs:
         type: int
         required: false
         default: 300
+      lxc_guest_api_delegate_to:
+        type: str
+        required: false
+        description: >-
+          The host the calls to the Proxmox API are made from, which needs proxmoxer. Computed default: the host the play runs for.
+          A play that delegates the node's part to a node names the host it is started on.
       lxc_guest_firewall: &lxc_guest_firewall
         type: bool
         required: false

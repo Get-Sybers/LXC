@@ -4,12 +4,12 @@ The admission gate every node-side play in this collection includes **first**, a
 things before any container work runs: the play is executing as root, the host is a Proxmox VE node (`/etc/pve` present, and the host appears
 in `pvecm nodes` or in the `lxc_preflight_cluster_group` inventory group), and `/usr/sbin/pct` exists. The fact-finder (`facts`, then
 `record`) reads what the desired-state files need to know about the node and writes it to the inventory's As-Is record,
-`group_vars/all/default.yml`, which `lxc.yml` and the placement files point at. Nothing here reads a credential; the only write is that
-inventory file on the controller.
+`group_vars/all/default.yml`, which `lxc.yml` and the placement files point at. The gate reads no credential; `facts` asks the Proxmox API
+with the one the play hands to the `community.proxmox` modules. The only write is that inventory file on the controller.
 
-- **Privilege:** runs as **root** — the first check asserts effective uid 0. `pct` and `pvesh` are root-only; there is no sudo/become path.
+- **Privilege:** runs as **root** — the first check asserts effective uid 0. `pct` is root-only; there is no sudo/become path.
 - **Host:** a Proxmox VE node.
-- **Collections:** `ansible.builtin` only.
+- **Collections:** `ansible.builtin`, and `community.proxmox` for `facts`, which needs `proxmoxer` on `lxc_preflight_api_delegate_to`.
 - **Platforms:** Debian (bookworm, trixie). **Min ansible:** 2.19.
 
 ## Entry points
@@ -30,13 +30,13 @@ desired-state files, which is the whole remaining to-do before a deploy play.
 | Key | Source | Read by |
 | --- | --- | --- |
 | `node` | the gate's platform facts | `lxc_node` (lxc.yml): the node every container lands on |
-| `pve_version` | `pvesh get /version` | the report |
-| `cluster.name`, `cluster.nodes[]` | `pvesh get /cluster/status` | the report (a standalone node has `name: null`) |
+| `pve_version` | `proxmox_node_info` | the report |
+| `cluster.name`, `cluster.nodes[]` | `proxmox_cluster_status_info` | the report (a standalone node has `name: null`) |
 | `management.interface`, `.address`, `.prefix`, `.cidr`, `.gateway`, `.nameservers[]`, `.search[]` | the `network` and `dns` facts (the interface carrying the default route) | `lxc_bridge` (lxc.yml); a static guest address is chosen from this LAN |
 | `bridges[]` | `ip -j link show type bridge` | the report |
-| `storage.rootdir[]` (`name`, `type`, `shared`; by name, free space left out so the record settles), `storage.rootdir_default` | `pvesh get /nodes/<node>/storage --content rootdir --enabled 1`, `lxc_preflight_storage_preference` | `lxc_storage` (lxc.yml) |
-| `storage.vztmpl[]`, `storage.templates_cached[]` | `--content vztmpl`, each storage's content | the report |
-| `vmids.in_use[]`, `vmids.next_free` | `pvesh get /cluster/resources --type vm`, `/cluster/nextid` | choosing a placement file's CT id |
+| `storage.rootdir[]` (`name`, `type`, `shared`; by name, free space left out so the record settles), `storage.rootdir_default` | `proxmox_storage_info`, those enabled on this node; `lxc_preflight_storage_preference` | `lxc_storage` (lxc.yml) |
+| `storage.vztmpl[]`, `storage.templates_cached[]` | `proxmox_storage_info`, `proxmox_storage_contents_info` of each | the report |
+| `vmids.in_use[]`, `vmids.next_free` | `/etc/pve/.vmlist`, the list the API goes by, which also has the guests of a node that is off; the lowest id from 100 that is not in it | choosing a placement file's CT id |
 
 The record is As-Is: a fact about the node, re-read by every run of the play, never edited by hand. A choice (another storage, another
 bridge) is made in `lxc.yml`, the desired state, which overrides the record's default. `make config` copies the committed skeleton
@@ -48,6 +48,7 @@ first preflight run; the live record is untracked like the rest of the site conf
 | Variable | Entry point | Default | Description |
 | --- | --- | --- | --- |
 | `lxc_preflight_delegate_to` | all | `{{ inventory_hostname }}` | The host every check and read executes on; a caller that delegates its own work passes the same value. |
+| `lxc_preflight_api_delegate_to` | `facts` | `{{ inventory_hostname }}` | The host the calls to the Proxmox API are made from. It needs `proxmoxer`, which a node does not have by itself. |
 | `lxc_preflight_cluster_group` | `main` | `proxmox_cluster` | Inventory group of the Proxmox nodes; membership admits a host `pvecm nodes` does not list (a standalone node). |
 | `lxc_preflight_storage_preference` | `facts` | `[local-zfs, local-lvm, local]` | Storage names preferred, in order, as the default rootfs storage when the node holds more than one that takes containers; else the first local one, else the first. |
 | `lxc_preflight_inventory_dir` | `record` | `{{ inventory_dir }}` | Inventory directory the record is written under. |
@@ -81,7 +82,7 @@ ansible-playbook playbooks/preflight.yml -e lxc_preflight_write=additional  # a 
 
 ## Behaviour
 
-`main` and `facts` are read-only: every step is a `stat`, a `setup` subset, a `command` with `changed_when: false`, or an assertion, so they
+`main` and `facts` are read-only: every step is a `stat`, a `setup` subset, an info module, a `slurp`, a `command` with `changed_when: false`, or an assertion, so they
 are `changed=0` on every run and safe under `--check` (the checks still run, so a dry run gates meaningfully). `record` writes one file
 with `template`, so it is `changed=0` once the record matches the node and honours `--check --diff`. Molecule: `preflight_negative`
 proves the gate stops at the PVE-node assertion on a host that is not a node; `preflight_facts_negative` proves `facts` refuses to run

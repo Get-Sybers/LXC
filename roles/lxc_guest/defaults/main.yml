@@ -108,3 +108,9 @@ lxc_guest_baseline_extra_purge: []
 # remove.yml refuses unless this is true on the command line: deletion is a
 # separate, opted-in action, never a side effect of a converge.
 lxc_guest_confirm_destroy: false
+# --- Proxmox API ---------------------------------------------------------------
+# The host the calls to the Proxmox API are made from. It needs proxmoxer, which
+# a node does not have by itself. By default the host the play runs for; a play
+# that runs for the container's own inventory host, and delegates the node's part
+# to the node, names the host it is started on.
+lxc_guest_api_delegate_to: "{{ inventory_hostname }}"

@@ -26,7 +26,11 @@
           but the OCI pull writes only to the `local` storage's template cache.
           Name it local:vztmpl/<file>.tar, or place the image there yourself.
         quiet: true
+    # The one API call that stays a command. community.proxmox has no module for
+    # it, and made over the API it would run in Proxmox's own service, which does
+    # not see the registry login of root's session: a private image is refused.
     - name: "template | Pull the OCI image into the cache (Proxmox oci-registry-pull, skopeo-backed)"
+
       ansible.builtin.command:
         argv:
           - pvesh

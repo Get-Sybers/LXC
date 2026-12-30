@@ -1,33 +1,26 @@
 ---
-- name: "postcheck | Re-read the CT config from Proxmox (decoded)"
-  ansible.builtin.command:
-    argv:
-      - pvesh
-      - get
-      - "/nodes/{{ lxc_guest_node }}/lxc/{{ lxc_guest_vmid }}/config"
-      - --output-format
-      - json
-  register: __lxc_guest_post_config
-  changed_when: false
-  check_mode: false
-- name: "postcheck | Re-read the CT status"
-  ansible.builtin.command:
-    argv: [pct, status, "{{ lxc_guest_vmid }}"]
-  register: __lxc_guest_post_status
-  changed_when: false
-  check_mode: false
-- name: "postcheck | Parse the config"
+- name: "postcheck | Ask Proxmox again"
+  community.proxmox.proxmox_vm_info:
+    vmid: "{{ lxc_guest_vmid }}"
+    node: "{{ lxc_guest_node }}"
+    type: lxc
+    # What a running container takes over at its next start counts as well.
+    config: pending
+  register: __lxc_guest_post_raw
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
+- name: "postcheck | Take its settings"
   ansible.builtin.set_fact:
-    __lxc_guest_post: "{{ __lxc_guest_post_config.stdout | from_json }}"
+    __lxc_guest_post_status: "{{ (__lxc_guest_post_raw.proxmox_vms | first | default({}))['status'] | default('none') }}"
+    __lxc_guest_post: "{{ (__lxc_guest_post_raw.proxmox_vms | first | default({}))['config'] | default({}) }}"
 - name: "postcheck | The container is running and is the one this role describes"
   ansible.builtin.assert:
     that:
-      - "'status: running' in __lxc_guest_post_status.stdout"
+      - __lxc_guest_post_status == 'running'
       - lxc_guest_description_marker in (__lxc_guest_post['description'] | default(''))
       - (__lxc_guest_post['hostname'] | default('')) == lxc_guest_hostname
     fail_msg: >-
       CT {{ lxc_guest_vmid }} is not running, or is not the container this role
-      describes. status={{ __lxc_guest_post_status.stdout | trim | default('<none>') }}
+      describes. status={{ __lxc_guest_post_status }}
       hostname={{ __lxc_guest_post['hostname'] | default('<none>') }}
       description={{ __lxc_guest_post['description'] | default('<none>') }}
     quiet: true

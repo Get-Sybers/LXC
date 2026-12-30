@@ -1,0 +1,28 @@
+---
+# Shut the container down, not cut it off: what it keeps in a directory of the
+# node (lxc_guest_bind_mounts) outlives it, and a database there is to be closed
+# first. Proxmox waits 60 seconds for that. With force it would cut the guest off
+# then, so it is asked without, again and again, until lxc_guest_create_timeout is
+# over; one that has not come to rest by then is stopped all the same.
+- name: "shutdown | Bring it to rest"
+  block:
+    - name: "shutdown | Ask it, and leave it the time it needs"
+      community.proxmox.proxmox:
+        node: "{{ lxc_guest_node }}"
+        vmid: "{{ lxc_guest_vmid }}"
+        state: stopped
+        timeout: 75
+      register: __lxc_guest_rest
+      until: __lxc_guest_rest is succeeded
+      retries: "{{ [(lxc_guest_create_timeout | int) // 60, 1] | max }}"
+      delay: 1
+      delegate_to: "{{ lxc_guest_api_delegate_to }}"
+  rescue:
+    - name: "shutdown | It had its time: stop it"
+      community.proxmox.proxmox:
+        node: "{{ lxc_guest_node }}"
+        vmid: "{{ lxc_guest_vmid }}"
+        state: stopped
+        force: true
+        timeout: 120
+      delegate_to: "{{ lxc_guest_api_delegate_to }}"

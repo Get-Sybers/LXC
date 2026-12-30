@@ -20,57 +20,38 @@
   register: __lpf_net
   delegate_to: "{{ lxc_preflight_delegate_to }}"
   delegate_facts: true
-- name: "facts | Read the PVE version"
-  ansible.builtin.command:
-    argv: [pvesh, get, /version, --output-format, json]
-  register: __lpf_version
-  changed_when: false
-  check_mode: false
-  delegate_to: "{{ lxc_preflight_delegate_to }}"
+- name: "facts | Read the nodes of the cluster, with the version of each"
+  community.proxmox.proxmox_node_info:
+  register: __lpf_nodes
+  delegate_to: "{{ lxc_preflight_api_delegate_to }}"
 - name: "facts | Read the cluster status (a standalone node reports itself only)"
-  ansible.builtin.command:
-    argv: [pvesh, get, /cluster/status, --output-format, json]
+  community.proxmox.proxmox_cluster_status_info:
   register: __lpf_cluster_raw
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  delegate_to: "{{ lxc_preflight_delegate_to }}"
-- name: "facts | Read the enabled storages that hold container rootfs on this node"
-  ansible.builtin.command:
-    argv: [pvesh, get, "/nodes/{{ __lpf_node }}/storage", --content, rootdir, --enabled, "1", --output-format, json]
-  register: __lpf_rootdir_raw
-  changed_when: false
-  check_mode: false
-  delegate_to: "{{ lxc_preflight_delegate_to }}"
-- name: "facts | Read the enabled storages that hold templates on this node"
-  ansible.builtin.command:
-    argv: [pvesh, get, "/nodes/{{ __lpf_node }}/storage", --content, vztmpl, --enabled, "1", --output-format, json]
-  register: __lpf_vztmpl_raw
-  changed_when: false
-  check_mode: false
-  delegate_to: "{{ lxc_preflight_delegate_to }}"
-- name: "facts | Parse the storages"
+  delegate_to: "{{ lxc_preflight_api_delegate_to }}"
+- name: "facts | Read the storages"
+  community.proxmox.proxmox_storage_info:
+  register: __lpf_storages_raw
+  delegate_to: "{{ lxc_preflight_api_delegate_to }}"
+- name: "facts | Keep those that are enabled on this node, by what they hold"
+  vars:
+    __lpf_enabled: "{{ __lpf_storages_raw.proxmox_storages | rejectattr('disable', 'defined') | sort(attribute='storage') }}"
+    __lpf_everywhere: "{{ __lpf_enabled | rejectattr('nodes', 'defined') | list }}"
+    __lpf_only_here: "{{ __lpf_enabled | selectattr('nodes', 'defined') | selectattr('nodes', 'contains', __lpf_node) | list }}"
+    __lpf_here: "{{ (__lpf_everywhere + __lpf_only_here) | sort(attribute='storage') }}"
   ansible.builtin.set_fact:
-    __lpf_rootdir: "{{ __lpf_rootdir_raw.stdout | from_json | sort(attribute='storage') }}"
-    __lpf_vztmpl: "{{ __lpf_vztmpl_raw.stdout | from_json | sort(attribute='storage') }}"
-- name: "facts | List the templates each template storage holds"
-  ansible.builtin.command:
-    argv:
-      - pvesh
-      - get
-      - "/nodes/{{ __lpf_node }}/storage/{{ item['storage'] }}/content"
-      - --content
-      - vztmpl
-      - --output-format
-      - json
+    __lpf_rootdir: >-
+      {{ [{'shared': false}] | product(__lpf_here | selectattr('content', 'contains', 'rootdir')) | map('combine') | list }}
+    __lpf_vztmpl: "{{ __lpf_here | selectattr('content', 'contains', 'vztmpl') | list }}"
+- name: "facts | List what each template storage holds"
+  community.proxmox.proxmox_storage_contents_info:
+    node: "{{ __lpf_node }}"
+    storage: "{{ item['storage'] }}"
   register: __lpf_cache_raw
-  changed_when: false
-  check_mode: false
   failed_when: false
   loop: "{{ __lpf_vztmpl }}"
   loop_control:
     label: "{{ item['storage'] }}"
-  delegate_to: "{{ lxc_preflight_delegate_to }}"
+  delegate_to: "{{ lxc_preflight_api_delegate_to }}"
 - name: "facts | Read the bridges"
   ansible.builtin.command:
     argv: [ip, -j, link, show, type, bridge]
@@ -78,37 +59,26 @@
   changed_when: false
   check_mode: false
   delegate_to: "{{ lxc_preflight_delegate_to }}"
+# The list the API itself goes by. It is on every node and has the guests of a
+# node that is off, whose own answer proxmox_vm_info would wait for in vain.
 - name: "facts | Read the guests the cluster knows about"
-  ansible.builtin.command:
-    argv: [pvesh, get, /cluster/resources, --type, vm, --output-format, json]
-  register: __lpf_resources_raw
-  changed_when: false
-  check_mode: false
-  delegate_to: "{{ lxc_preflight_delegate_to }}"
-- name: "facts | Read the next free guest id"
-  ansible.builtin.command:
-    argv: [pvesh, get, /cluster/nextid]
-  register: __lpf_nextid
-  changed_when: false
+  ansible.builtin.slurp:
+    src: /etc/pve/.vmlist
+  register: __lpf_guests_raw
   check_mode: false
   delegate_to: "{{ lxc_preflight_delegate_to }}"
 - name: "facts | Parse what the node reported"
   ansible.builtin.set_fact:
-    __lpf_cluster: >-
-      {{ (__lpf_cluster_raw.stdout | from_json)
-         if (__lpf_cluster_raw.rc == 0 and (__lpf_cluster_raw.stdout | trim).startswith('['))
-         else [] }}
+    __lpf_cluster: "{{ __lpf_cluster_raw.cluster_status }}"
     __lpf_ipv4: "{{ __lpf_net['ansible_facts']['ansible_default_ipv4'] | default({}) }}"
     __lpf_dns: "{{ __lpf_net['ansible_facts']['ansible_dns'] | default({}) }}"
     # fwbr*: the firewall bridges Proxmox creates per running guest NIC; they
     # come and go with the guests and no guest is placed on one.
     __lpf_bridges: "{{ (__lpf_bridges_raw.stdout | from_json) | map(attribute='ifname') | reject('match', '^fwbr') | sort }}"
     __lpf_cached: >-
-      {{ __lpf_cache_raw.results | selectattr('rc', 'equalto', 0) | map(attribute='stdout')
-         | map('from_json') | flatten | map(attribute='volid') | sort }}
-    __lpf_vmids: >-
-      {{ (__lpf_resources_raw.stdout | from_json) | selectattr('vmid', 'defined')
-         | map(attribute='vmid') | map('int') | sort }}
+      {{ __lpf_cache_raw.results | selectattr('proxmox_storage_content', 'defined') | map(attribute='proxmox_storage_content') | flatten
+         | selectattr('content', 'equalto', 'vztmpl') | map(attribute='volid') | sort }}
+    __lpf_vmids: "{{ (__lpf_guests_raw['content'] | b64decode | from_json)['ids'] | default({}, true) | list | map('int') | sort }}"
 - name: "facts | Choose the default rootfs storage (the preference list, else the first local one, else the first)"
   ansible.builtin.set_fact:
     __lpf_rootdir_default: >-
@@ -120,7 +90,7 @@
   ansible.builtin.set_fact:
     lxc_preflight_facts:
       node: "{{ __lpf_node }}"
-      pve_version: "{{ (__lpf_version.stdout | from_json)['version'] | default('') }}"
+      pve_version: "{{ __lpf_nodes.proxmox_nodes | selectattr('node', 'equalto', __lpf_node) | map(attribute='version.version') | first | default('') }}"
       cluster:
         name: "{{ (__lpf_cluster | selectattr('type', 'equalto', 'cluster') | map(attribute='name') | list + [none]) | first }}"
         nodes: "{{ __lpf_cluster | selectattr('type', 'equalto', 'node') | map(attribute='name') | sort }}"
@@ -144,7 +114,7 @@
         templates_cached: "{{ __lpf_cached }}"
       vmids:
         in_use: "{{ __lpf_vmids }}"
-        next_free: "{{ __lpf_nextid.stdout | trim | int }}"
+        next_free: "{{ range(100, ([99] + __lpf_vmids) | max + 2) | difference(__lpf_vmids) | min }}"
 - name: "facts | What the node reported"
   ansible.builtin.debug:
     msg: >-

@@ -5,9 +5,13 @@ The one lifecycle every container in this collection goes through, and the singl
 `community.proxmox.proxmox` itself: it hands its placement to this role (host side), runs its own tasks inside the guest after this role's
 `baseline` (guest side), and the boundary check (`scripts/check_lxc_boundary.py`) refuses anything else.
 
-- **Privilege:** host-side entry points run as root on the Proxmox node (`pct`/`pvesh` are node-local); `baseline` runs as root inside the
+- **Privilege:** host-side entry points run as root on the Proxmox node (`pct` and `/etc/pve` are node-local); the calls to the Proxmox API are made from `lxc_guest_api_delegate_to`; `baseline` runs as root inside the
   guest over `community.proxmox.proxmox_pct_remote` (`pct exec`).
-- **Collections:** `community.proxmox` (`proxmox` for create/destroy, the `proxmox_pct_remote` connection) and `ansible.builtin`.
+- **Collections:** `community.proxmox` (`proxmox` to create, start, stop and destroy, `proxmox_vm_info` and `proxmox_storage_contents_info` to read, the
+  `proxmox_pct_remote` connection) and
+  `ansible.builtin`.
+- **API calls** are made from `lxc_guest_api_delegate_to`, by default the host the play runs for. That host needs `proxmoxer`, and a node does
+  not have it by itself: a play that delegates the node's part to a node sets it to the host it is started on.
 - **Idempotent:** yes. The CT is `state: present` with `update: true` (community.proxmox ≥ 1.0 semantics, pinned explicitly): an absent CT
   is created, an existing one has its config (description, cores, memory, features, net0, net1, onboot, …) reconciled, and a settled one is
   `changed=0`; `baseline` is `changed=0` on a settled guest. `unprivileged` cannot change on an existing CT, so `postcheck` asserts it.
@@ -19,13 +23,13 @@ The one lifecycle every container in this collection goes through, and the singl
 | --- | --- | --- | --- |
 | `main` | node | yes | template → facts → preflight → create (+ start, connect) → postcheck: the ensure path |
 | `template` | node | yes | fetch the released template into the `local` cache by its pinned `sha256:` when it is not there; refuses a fetch without the pin |
-| `facts` | node | no | node name, `pct`, the template on its storage, the bridge, the CT id's status/config/ownership, the id elsewhere in the cluster |
+| `facts` | node | no | node name, `pct`, the template on its storage, the bridge, the CT id's status/config/ownership and the node that has it, the containers of the node; stops when Proxmox does not answer |
 | `preflight` | node | no | every precondition below; refuses a privileged request outright |
-| `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), the stop signal its systemd shuts down on, `pct start`, `connect`, then the [packet size](#packet-size) of its interfaces |
-| `connect` | node | no | asserts the CT is running, waits for its init and boot, `add_host`s it into `lxc_guest_group` over `proxmox_pct_remote` |
-| `postcheck` | node | no | re-reads the config through `pvesh` and asserts ownership, hostname, unprivileged, both interfaces' bridge and MAC (and that there is no second one when none is asked for), the packet size where one is named, features, every bind mount and whether it is read-only, onboot |
+| `create` | node | **yes** | `community.proxmox.proxmox` create-or-reconcile (`update: true`), the stop signal its systemd shuts down on, the start, `connect`, then the [packet size](#packet-size) of its interfaces |
+| `connect` | node | no | asserts the CT is running, waits for its init and boot, `add_host`s it into `lxc_guest_group` over `proxmox_pct_remote`, unless the inventory lists it in that group already |
+| `postcheck` | node | no | re-reads the config from the Proxmox API and asserts ownership, hostname, unprivileged, both interfaces' bridge and MAC (and that there is no second one when none is asked for), the packet size where one is named, features, every bind mount and whether it is read-only, onboot |
 | `baseline` | **guest** | yes | purges `openssh-server` and any mail server, refuses an SSH daemon or container runtime, writes the baseline marker |
-| `remove` | node | **yes** | opt-in destroy: refuses without `lxc_guest_confirm_destroy`, refuses a CT without our marker or with another hostname, shuts the CT down cleanly first |
+| `remove` | node | **yes** | opt-in destroy: refuses without `lxc_guest_confirm_destroy`, refuses a CT without our marker or with another hostname, gives the CT `lxc_guest_create_timeout` seconds to shut down cleanly first |
 
 ## What preflight refuses
 
@@ -40,7 +44,7 @@ The one lifecycle every container in this collection goes through, and the singl
 - a bind mount without an absolute source and path, or with a key it does not know (a mistyped `read_only` would mount writable);
 - a CT id that exists without this collection's ownership marker, or that is held by a guest on another node.
 
-Ownership is read through `pvesh --output-format json`, never `pct config`, which URL-encodes the description so a marker containing `:` can
+Ownership is read from the Proxmox API, never with `pct config`, which URL-encodes the description so a marker containing `:` can
 never match. A container created before this collection existed carries neither marker and is replaced, not adopted
 ([deploy-onepassword-connect.md](../../doc/howto/deploy-onepassword-connect.md#a-container-the-cluster-collection-created)).
 
