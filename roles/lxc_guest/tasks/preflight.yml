@@ -95,7 +95,7 @@
     fail_msg: >-
       Could not list vztmpl content on storage '{{ __lxc_guest_template_storage }}'
       of node {{ lxc_guest_node }}
-      ({{ __lxc_guest_templates_raw.stderr | default('') | trim or 'no output' }}).
+      ({{ __lxc_guest_templates_raw.msg | default('no answer', true) }}).
       Refusing to guess whether the template exists.
     quiet: true
 - name: "preflight | The OS template is on that storage"

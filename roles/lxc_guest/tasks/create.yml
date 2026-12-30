@@ -45,16 +45,12 @@
     state: present
     update: true
     timeout: "{{ lxc_guest_create_timeout }}"
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
   register: __lxc_guest_created
-- name: "create | Wait until the cluster config knows the CT id"
-  ansible.builtin.command:
-    argv: [pct, status, "{{ lxc_guest_vmid }}"]
-  register: __lxc_guest_known
-  until: __lxc_guest_known.rc == 0
-  retries: 10
-  delay: 1
-  changed_when: false
-  check_mode: false
+- name: "create | Wait until its config has reached the node"
+  ansible.builtin.wait_for:
+    path: "/etc/pve/lxc/{{ lxc_guest_vmid }}.conf"
+    timeout: 30
 - name: "create | Drop extra Linux capabilities on the container (defense in depth)"
   ansible.builtin.lineinfile:
     path: "/etc/pve/lxc/{{ lxc_guest_vmid }}.conf"
@@ -80,39 +76,19 @@
   ansible.builtin.include_tasks: bind_mounts.yml
   when: lxc_guest_bind_mounts | length > 0
 - name: "create | Shut a running container down so its next start mounts them"
-  when: lxc_guest_bind_mounts | length > 0
-  block:
-    - name: "create | Read whether the container is running"
-      ansible.builtin.command:
-        argv:
-          - pct
-          - status
-          - "{{ lxc_guest_vmid }}"
-      register: __lxc_guest_bind_status
-      changed_when: false
-      check_mode: false
-    - name: "create | Shut it down when its mounts changed"  # noqa: no-handler
-      ansible.builtin.command:
-        argv:
-          - pct
-          - shutdown
-          - "{{ lxc_guest_vmid }}"
-          - --timeout
-          - "{{ lxc_guest_create_timeout }}"
-          - --forceStop
-          - "1"
-      changed_when: true
-      when:
-        - __lxc_guest_binds is changed
-        - "'status: running' in __lxc_guest_bind_status.stdout"
+  ansible.builtin.include_tasks: shutdown.yml
+  when:
+    - lxc_guest_bind_mounts | length > 0
+    - __lxc_guest_binds is changed
+    - __lxc_guest_ct_exists | bool
+    - __lxc_guest_holder['status'] | default('') == 'running'
 - name: "create | Start the container"
-  ansible.builtin.command:
-    argv: [pct, start, "{{ lxc_guest_vmid }}"]
-  register: __lxc_guest_start
-  changed_when: "'already running' not in (__lxc_guest_start.stderr | default(''))"
-  failed_when:
-    - __lxc_guest_start.rc != 0
-    - "'already running' not in (__lxc_guest_start.stderr | default(''))"
+  community.proxmox.proxmox:
+    node: "{{ lxc_guest_node }}"
+    vmid: "{{ lxc_guest_vmid }}"
+    state: started
+    timeout: "{{ lxc_guest_create_timeout }}"
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
 - name: "create | Wait for the container and add it to the play inventory"
   ansible.builtin.include_tasks: connect.yml
 - name: "create | Have the guest keep the packet size its interfaces are given"

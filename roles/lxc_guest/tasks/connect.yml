@@ -1,4 +1,6 @@
 ---
+# Asks the node itself and not the API: a play that only reaches a running
+# container includes this too, and needs no credential for that.
 - name: "connect | Query the container status"
   ansible.builtin.command:
     argv: [pct, status, "{{ lxc_guest_vmid }}"]
@@ -45,6 +47,10 @@
     ansible_user: root
     proxmox_vmid: "{{ lxc_guest_vmid }}"
   changed_when: false
+  # A container the inventory lists in that group already is reached the way the
+  # inventory says, over the node it is placed on: add_host would write this
+  # play's own host over that address.
+  when: lxc_guest_hostname not in (groups[lxc_guest_group] | default([]))
 - name: "connect | Assert the container joined the play inventory"
   ansible.builtin.assert:
     that: lxc_guest_hostname in (groups[lxc_guest_group] | default([]))

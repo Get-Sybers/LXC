@@ -53,8 +53,7 @@ lxc_site:
   bridges: []
 {% endif %}
   storage:
-    # Enabled storages that hold a container rootfs on this node (pvesh get
-    # /nodes/<node>/storage --content rootdir), by name.
+    # Enabled storages that hold a container rootfs on this node, by name.
 {% if f['storage']['rootdir'] | length > 0 %}
     rootdir:
 {% for s in f['storage']['rootdir'] %}

@@ -10,10 +10,20 @@
 # localhost, connection: local). Re-runnable: a second run is changed=0 until
 # the node changes. -e lxc_preflight_write=additional writes a proposal under
 # inventory/discovered/ (never loaded) instead; --check --diff shows the change.
+# The facts come from the Proxmox API, so it needs the credential every deploy
+# play needs: PROXMOX_TOKEN_ID + PROXMOX_TOKEN_SECRET, or PROXMOX_PASSWORD.
 - name: "Preflight the node and record its facts in the inventory"
   hosts: localhost
   connection: local
   gather_facts: false
+  module_defaults:
+    group/community.proxmox.proxmox:
+      api_host: "{{ pve_api_host }}"
+      api_user: "{{ pve_api_user }}"
+      api_token_id: "{{ pve_api_token_id or omit }}"
+      api_token_secret: "{{ pve_api_token_secret or omit }}"
+      api_password: "{{ pve_api_password or omit }}"
+      validate_certs: "{{ pve_validate_certs }}"
   tasks:
     - name: "Node admission gate"
       ansible.builtin.include_role:

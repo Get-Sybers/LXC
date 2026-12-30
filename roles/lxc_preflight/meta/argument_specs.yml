@@ -23,7 +23,7 @@ argument_specs:
     description:
       - >-
         Runs after the admission gate (include the role's main entry point
-        first). Reads, through pvesh and the network facts, the node's name and
+        first). Reads, from the Proxmox API and the network facts, the node's name and
         cluster, its management network (the interface carrying the default
         route, its address, prefix, gateway and resolvers), the bridges, the
         enabled storages that hold container rootfs and templates, the cached
@@ -34,6 +34,10 @@ argument_specs:
         type: str
         required: false
         description: "The host the reads execute on. Computed default: {{ inventory_hostname }}."
+      lxc_preflight_api_delegate_to:
+        type: str
+        required: false
+        description: "The host the calls to the Proxmox API are made from, which needs proxmoxer. Computed default: the host the play runs for."
       lxc_preflight_storage_preference:
         type: list
         elements: str

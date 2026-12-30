@@ -1,0 +1,19 @@
+---
+added:
+  - >-
+    ``lxc_guest_api_delegate_to`` and ``lxc_preflight_api_delegate_to`` name the host the Proxmox API is called from. It needs
+    proxmoxer, which a node does not have by itself, so a play that delegates the node's part to a node can make the calls
+    where it is started. By default it is the host the play runs for, as before.
+changed:
+  - >-
+    ``lxc_guest`` and ``lxc_preflight`` ask and tell the Proxmox API with the ``community.proxmox`` modules in place of ``pvesh``
+    and ``pct``. Names and statuses are those the node has at that moment, and an id is found on whichever node it is. The pull
+    of an OCI image stays a command, because the API's own service does not see the registry login of root's session.
+  - >-
+    ``playbooks/preflight.yml`` needs the credential of the Proxmox API, the same one a deploy needs.
+  - >-
+    ``lxc_guest`` stops when the Proxmox API does not answer. Until now no answer was taken for a CT id nobody uses.
+  - >-
+    ``lxc_guest`` leaves a container that the inventory already lists in ``lxc_guest_group`` as the inventory describes it.
+    A play can then run for the container's own inventory host and delegate the node's part to the node it is placed on, so
+    one run reaches containers on several nodes. Nothing changes for a container that is not in the inventory.

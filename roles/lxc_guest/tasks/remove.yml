@@ -37,24 +37,9 @@
       destroying it would purge that guest's disk. Re-run with the inputs that
       actually describe this container.
     quiet: true
-# Shut down, not cut off: what the guest keeps in a directory of the node
-# (lxc_guest_bind_mounts) outlives it, and a database there is to be closed
-# first. A guest that does not come to rest in time is stopped all the same.
 - name: "remove | Shut the container down"
-  ansible.builtin.command:
-    argv:
-      - pct
-      - shutdown
-      - "{{ lxc_guest_vmid }}"
-      - --timeout
-      - "{{ lxc_guest_create_timeout }}"
-      - --forceStop
-      - "1"
-  register: __lxc_guest_rm_stop
-  changed_when: __lxc_guest_rm_stop.rc == 0
-  failed_when:
-    - __lxc_guest_rm_stop.rc != 0
-    - "'not running' not in (__lxc_guest_rm_stop.stderr | default(''))"
+  ansible.builtin.include_tasks: shutdown.yml
+  when: __lxc_guest_holder['status'] | default('') == 'running'
 - name: "remove | Destroy the container and its disks"
   community.proxmox.proxmox:
     node: "{{ lxc_guest_node }}"
@@ -63,16 +48,16 @@
     force: true
     purge: true
     timeout: "{{ lxc_guest_create_timeout }}"
-- name: "remove | Confirm from Proxmox that the CT id is gone"
-  ansible.builtin.command:
-    argv: [pct, status, "{{ lxc_guest_vmid }}"]
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
+- name: "remove | Ask Proxmox who has the CT id now"
+  community.proxmox.proxmox_vm_info:
+    vmid: "{{ lxc_guest_vmid }}"
   register: __lxc_guest_rm_check
-  changed_when: false
-  failed_when: false
-- name: "remove | The CT id no longer resolves"
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
+- name: "remove | Nobody has"
   ansible.builtin.assert:
-    that: __lxc_guest_rm_check.rc != 0
+    that: __lxc_guest_rm_check.proxmox_vms | length == 0
     fail_msg: >-
-      CT {{ lxc_guest_vmid }} still exists after destroy (`pct status` returned
-      {{ __lxc_guest_rm_check.rc }}: {{ __lxc_guest_rm_check.stdout | default('') }}).
+      CT {{ lxc_guest_vmid }} still exists after the destroy, on
+      {{ __lxc_guest_rm_check.proxmox_vms | map(attribute='node') | join(', ') }}.
     quiet: true

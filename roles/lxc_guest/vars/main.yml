@@ -4,7 +4,7 @@
 #
 # The ownership marker. create writes it into the container description;
 # preflight refuses to touch a CT that exists without it; remove refuses to
-# destroy one. Read back through pvesh (decoded), never `pct config`, which
+# destroy one. Read back from the API (decoded), never `pct config`, which
 # URL-encodes the description so a ':' can never match.
 lxc_guest_description_marker: "Ansible-managed: get_sybers.lxc.lxc_guest"
 # Every container is unprivileged. preflight asserts this value is still true

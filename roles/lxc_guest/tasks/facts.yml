@@ -44,19 +44,12 @@
     __lxc_guest_mtus: >-
       {{ dict(__lxc_guest_sized | map('regex_replace', '^(?:.*,)?name=([^,]+).*$', '\1')
               | zip(__lxc_guest_sized | map('regex_replace', '^(?:.*,)?mtu=([0-9]+).*$', '\1') | map('int'))) }}
-- name: "facts | List the templates the template storage holds"
-  ansible.builtin.command:
-    argv:
-      - pvesh
-      - get
-      - "/nodes/{{ lxc_guest_node }}/storage/{{ __lxc_guest_template_storage }}/content"
-      - --content
-      - vztmpl
-      - --output-format
-      - json
+- name: "facts | List what the template storage holds"
+  community.proxmox.proxmox_storage_contents_info:
+    node: "{{ lxc_guest_node }}"
+    storage: "{{ __lxc_guest_template_storage }}"
   register: __lxc_guest_templates_raw
-  changed_when: false
-  check_mode: false
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
   failed_when: false
   when: __lxc_guest_pct.stat.exists
 - name: "facts | Stat the bridge on this node"
@@ -71,67 +64,63 @@
   register: __lxc_guest_bridge1_stat
   check_mode: false
   when: __lxc_guest_bridge1 | length > 0
-- name: "facts | Read the CT id's status"
-  ansible.builtin.command:
-    argv: [pct, status, "{{ lxc_guest_vmid }}"]
-  register: __lxc_guest_status
-  changed_when: false
-  check_mode: false
+# The module finds the node an id is on in the cluster's list, and asks that node
+# for the rest: the name in the config, whether it runs now, and the settings.
+# Asked for a name it would look in the cluster's list, which has none for a new
+# container yet; so a name is looked for in what the node said.
+- name: "facts | Ask Proxmox who has the CT id, on whichever node"
+  community.proxmox.proxmox_vm_info:
+    vmid: "{{ lxc_guest_vmid }}"
+    config: current
+  register: __lxc_guest_holder_raw
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
+  failed_when: false
+  when:
+    - __lxc_guest_pct.stat.exists
+    - lxc_guest_vmid | int > 0
+- name: "facts | Ask Proxmox which containers the node has"
+  community.proxmox.proxmox_vm_info:
+    node: "{{ lxc_guest_node }}"
+    type: lxc
+  register: __lxc_guest_containers_raw
+  delegate_to: "{{ lxc_guest_api_delegate_to }}"
   failed_when: false
   when: __lxc_guest_pct.stat.exists
-- name: "facts | Read the CT id's config (decoded)"
-  ansible.builtin.command:
-    argv:
-      - pvesh
-      - get
-      - "/nodes/{{ lxc_guest_node }}/lxc/{{ lxc_guest_vmid }}/config"
-      - --output-format
-      - json
-  register: __lxc_guest_config
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  when: __lxc_guest_pct.stat.exists
-- name: "facts | Read the guests the cluster knows about"
-  ansible.builtin.command:
-    argv: [pvesh, get, /cluster/resources, --type, vm, --output-format, json]
-  register: __lxc_guest_resources_raw
-  changed_when: false
-  check_mode: false
-  failed_when: false
+# No answer is not "there is none": an id would look free, and a container gone.
+- name: "facts | Proxmox answered"
+  ansible.builtin.assert:
+    that:
+      - __lxc_guest_holder_raw.proxmox_vms is defined or lxc_guest_vmid | int == 0
+      - __lxc_guest_containers_raw.proxmox_vms is defined
+    fail_msg: >-
+      The Proxmox API did not say what is there of CT {{ lxc_guest_vmid }}
+      ({{ lxc_guest_hostname }}) on {{ lxc_guest_node }}:
+      {{ __lxc_guest_holder_raw.msg | default(__lxc_guest_containers_raw.msg | default('no answer', true), true) }}.
+      Nothing was changed. Is the API credential passed and still valid, does the
+      node answer, and is proxmoxer installed where the play is started?
+    quiet: true
   when: __lxc_guest_pct.stat.exists
 - name: "facts | Parse what the node reported"
   ansible.builtin.set_fact:
     __lxc_guest_templates: >-
-      {{ ((__lxc_guest_templates_raw.stdout | from_json)
-          if ((__lxc_guest_templates_raw.rc | default(1)) == 0
-              and (__lxc_guest_templates_raw.stdout | default('') | trim).startswith('['))
-          else []) | map(attribute='volid') | list }}
-    __lxc_guest_templates_listed: "{{ (__lxc_guest_templates_raw.rc | default(1)) == 0 }}"
+      {{ __lxc_guest_templates_raw.proxmox_storage_content | default([]) | selectattr('content', 'equalto', 'vztmpl')
+         | map(attribute='volid') | list }}
+    __lxc_guest_templates_listed: "{{ __lxc_guest_templates_raw.proxmox_storage_content is defined }}"
     __lxc_guest_bridge_present: "{{ __lxc_guest_bridge_stat.stat.exists | default(false) }}"
     __lxc_guest_bridge1_present: "{{ __lxc_guest_bridge1_stat.stat.exists | default(false) }}"
-    __lxc_guest_ct_exists: "{{ (__lxc_guest_status.rc | default(1)) == 0 }}"
-    __lxc_guest_config_json: >-
-      {{ (__lxc_guest_config.stdout | from_json)
-         if ((__lxc_guest_config.rc | default(1)) == 0
-             and (__lxc_guest_config.stdout | default('') | trim).startswith('{'))
-         else {} }}
-    __lxc_guest_resources: >-
-      {{ (__lxc_guest_resources_raw.stdout | from_json)
-         if ((__lxc_guest_resources_raw.rc | default(1)) == 0
-             and (__lxc_guest_resources_raw.stdout | default('') | trim).startswith('['))
-         else [] }}
-- name: "facts | Derive ownership and the guests holding this id elsewhere"
+    __lxc_guest_holder: "{{ __lxc_guest_holder_raw.proxmox_vms | default([]) | first | default({}) }}"
+    __lxc_guest_containers: "{{ __lxc_guest_containers_raw.proxmox_vms | default([]) }}"
+- name: "facts | Whether the id is in use here, with which settings, or elsewhere"
+  ansible.builtin.set_fact:
+    __lxc_guest_ct_exists: "{{ __lxc_guest_holder['node'] | default('') == lxc_guest_node }}"
+    __lxc_guest_config_json: "{{ __lxc_guest_holder['config'] if __lxc_guest_holder['node'] | default('') == lxc_guest_node else {} }}"
+    __lxc_guest_id_elsewhere: >-
+      {{ [__lxc_guest_holder['node'] | default('')] | select | reject('equalto', lxc_guest_node) | list }}
+- name: "facts | Whether the container here is ours"
   ansible.builtin.set_fact:
     __lxc_guest_ct_is_ours: >-
       {{ (__lxc_guest_config_json['description'] | default(''))
          is contains(lxc_guest_description_marker) }}
-    __lxc_guest_id_elsewhere: >-
-      {{ __lxc_guest_resources
-         | selectattr('vmid', 'defined')
-         | selectattr('vmid', 'equalto', lxc_guest_vmid | int)
-         | rejectattr('node', 'equalto', lxc_guest_node)
-         | map(attribute='node') | list }}
 - name: "facts | What was discovered"
   ansible.builtin.debug:
     msg: >-
